@@ -1,0 +1,6 @@
+{
+  "name": "AdPulse",
+  "description": "Adsterra live ad tag inspector and unlimited multi-phone viewport previewer for publishers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

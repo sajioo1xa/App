@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">AdPulse</string>
+    <string name="nav_websites">Websites</string>
+    <string name="nav_phones">Phones</string>
+    <string name="nav_logs">Logs</string>
+    <string name="hero_title">Adsterra Live Monitor</string>
+    <string name="hero_subtitle">Verify live ad tags across unlimited mobile profiles</string>
+    <string name="quick_check_placeholder">Enter website URL (e.g. mysite.com)</string>
+    <string name="action_check_live">Open &amp; Check</string>
+    <string name="action_quick_scan">Quick Scan</string>
+    <string name="action_add_website">Add Website</string>
+    <string name="action_add_phone">Add Phone</string>
+    <string name="action_batch_phones">Generate Batch</string>
+    <string name="action_clear_logs">Clear Logs</string>
+    <string name="safety_banner_title">Publisher Safe-Testing Mode</string>
+    <string name="safety_banner_body">Designed for verifying ad scripts, placement layout, and mobile viewports. Avoid clicking your own live ads or rapid automated reloads on the same IP to keep your Adsterra account safe.</string>
+    <string name="empty_websites_title">No websites added yet</string>
+    <string name="empty_websites_subtitle">Add your website URL to scan for live Adsterra scripts, banners, native ads, and social bars.</string>
+    <string name="empty_logs_title">No scan history yet</string>
+    <string name="empty_logs_subtitle">Run a Quick Scan or Open &amp; Check Live on any website to record detailed ad diagnostics here.</string>
+</resources>
