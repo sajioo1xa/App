@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.detector.AdScanResult
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.ParsedProxy
 import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.detector.ProxyTestResult
@@ -176,6 +177,40 @@ class InspectorRepository(
     }
     return entity.copy(id = id)
   }
+
+  suspend fun addBulkProxies(
+    parsedList: List<ParsedProxy>,
+    mode: ProxyMode,
+    labelPrefix: String,
+    stickyDuration: String,
+  ): Int =
+    withContext(Dispatchers.IO) {
+      if (parsedList.isEmpty()) return@withContext 0
+      val cleanPrefix = labelPrefix.trim()
+      val cleanDuration = stickyDuration.ifBlank { "10 min" }
+      val baseTime = System.currentTimeMillis()
+      val entities =
+        parsedList.mapIndexed { idx, parsed ->
+          val label =
+            if (cleanPrefix.isNotEmpty()) "$cleanPrefix #${idx + 1}"
+            else "${mode.label}: ${parsed.host}:${parsed.port}"
+          ProxyEntity(
+            label = label,
+            mode = mode.name,
+            protocol = parsed.protocol.name,
+            host = parsed.host,
+            port = parsed.port,
+            username = parsed.username,
+            password = parsed.password,
+            stickyDuration = cleanDuration,
+            stickySessionId = if (mode == ProxyMode.STICKY) "bulk_${baseTime}_${idx + 1}" else "",
+            isActive = false,
+            createdAt = baseTime + idx,
+          )
+        }
+      proxyDao.insertAllChunked(entities)
+      entities.size
+    }
 
   suspend fun setActiveProxy(id: Long?): ProxyEntity? {
     return if (id == null) {

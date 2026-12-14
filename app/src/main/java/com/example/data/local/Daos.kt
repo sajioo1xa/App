@@ -98,6 +98,16 @@ interface ProxyDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(proxy: ProxyEntity): Long
 
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAll(proxies: List<ProxyEntity>)
+
+  @Transaction
+  suspend fun insertAllChunked(proxies: List<ProxyEntity>, chunkSize: Int = 500) {
+    proxies.chunked(chunkSize).forEach { chunk ->
+      insertAll(chunk)
+    }
+  }
+
   @Update
   suspend fun update(proxy: ProxyEntity)
 

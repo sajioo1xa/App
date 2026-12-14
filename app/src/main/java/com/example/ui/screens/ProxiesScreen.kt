@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,10 +30,12 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,21 +61,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.detector.ParsedProxy
 import com.example.data.detector.ProxyManager
 import com.example.data.local.ProxyEntity
 import com.example.data.model.ProxyMode
 import com.example.data.model.ProxyProtocol
 import com.example.ui.MainUiState
 import com.example.ui.components.formatTimestamp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ProxySectionFilter(val label: String) {
   ALL("All"),
@@ -95,6 +106,12 @@ fun ProxiesScreen(
     stickySessionId: String,
     activateImmediately: Boolean,
   ) -> Unit,
+  onAddBulkProxies: (
+    parsedList: List<ParsedProxy>,
+    mode: ProxyMode,
+    labelPrefix: String,
+    stickyDuration: String,
+  ) -> Unit,
   onSetActiveProxy: (Long?) -> Unit,
   onToggleAutoRotatePool: () -> Unit,
   onRotateNextNow: () -> Unit,
@@ -104,6 +121,7 @@ fun ProxiesScreen(
 ) {
   var sectionFilter by remember { mutableStateOf(ProxySectionFilter.ALL) }
   var addSheetMode by remember { mutableStateOf<ProxyMode?>(null) }
+  var bulkSheetMode by remember { mutableStateOf<ProxyMode?>(null) }
 
   val rotatingProxies =
     remember(uiState.proxies) { uiState.proxies.filter { it.mode == ProxyMode.ROTATING.name } }
@@ -143,16 +161,41 @@ fun ProxiesScreen(
         modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
       ) {
         item {
-          Column {
-            Text(
-              text = "Proxy Setup",
-              style = MaterialTheme.typography.headlineSmall,
-            )
-            Text(
-              text = "Route Quick Scans & Live WebView checks through Rotating or Sticky proxies",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Proxy Setup",
+                style = MaterialTheme.typography.headlineSmall,
+              )
+              Text(
+                text = "Route Quick Scans & Live WebView checks through Rotating or Sticky proxies",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+              onClick = {
+                bulkSheetMode =
+                  if (sectionFilter == ProxySectionFilter.ROTATING) ProxyMode.ROTATING
+                  else ProxyMode.STICKY
+              },
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.testTag("bulk_ip_upload_button"),
+            ) {
+              Icon(
+                Icons.Filled.UploadFile,
+                contentDescription = "Bulk IP Upload",
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Bulk IP", fontWeight = FontWeight.SemiBold)
+            }
           }
         }
 
@@ -193,6 +236,7 @@ fun ProxiesScreen(
               onToggleAutoRotate = onToggleAutoRotatePool,
               onRotateNext = onRotateNextNow,
               onAddRotating = { addSheetMode = ProxyMode.ROTATING },
+              onBulkRotating = { bulkSheetMode = ProxyMode.ROTATING },
             )
           }
 
@@ -201,10 +245,11 @@ fun ProxiesScreen(
               EmptyProxySectionCard(
                 title = "No Rotating Proxies Added",
                 subtitle =
-                  "Add a rotating gateway (e.g. gate.provider.com:7000) or multiple rotating nodes to get a fresh IP on checks.",
+                  "Add a rotating gateway (e.g. gate.provider.com:7000) or bulk upload multiple rotating IPs.",
                 buttonLabel = "Add Rotating Proxy",
                 isRotating = true,
                 onAddClick = { addSheetMode = ProxyMode.ROTATING },
+                onBulkClick = { bulkSheetMode = ProxyMode.ROTATING },
               )
             }
           } else {
@@ -228,6 +273,7 @@ fun ProxiesScreen(
             StickySectionHeader(
               count = stickyProxies.size,
               onAddSticky = { addSheetMode = ProxyMode.STICKY },
+              onBulkSticky = { bulkSheetMode = ProxyMode.STICKY },
             )
           }
 
@@ -236,10 +282,11 @@ fun ProxiesScreen(
               EmptyProxySectionCard(
                 title = "No Available Sticky Proxies",
                 subtitle =
-                  "Add sticky proxies (10m / 30m / Static IP). Once any phone picks a sticky proxy, it automatically moves to Used so it is never reused.",
+                  "Add or bulk upload sticky IPs (10m / 30m / Static IP). Once any phone picks a sticky proxy, it automatically moves to Used.",
                 buttonLabel = "Add Sticky Proxy",
                 isRotating = false,
                 onAddClick = { addSheetMode = ProxyMode.STICKY },
+                onBulkClick = { bulkSheetMode = ProxyMode.STICKY },
               )
             }
           } else {
@@ -272,6 +319,7 @@ fun ProxiesScreen(
                 buttonLabel = "Add Sticky Proxy",
                 isRotating = false,
                 onAddClick = { addSheetMode = ProxyMode.STICKY },
+                onBulkClick = { bulkSheetMode = ProxyMode.STICKY },
               )
             }
           } else {
@@ -305,6 +353,23 @@ fun ProxiesScreen(
         onSave = { label, mode, proto, host, port, user, pass, duration, session, activate ->
           onAddProxy(label, mode, proto, host, port, user, pass, duration, session, activate)
           addSheetMode = null
+        },
+      )
+    }
+  }
+
+  if (bulkSheetMode != null) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { bulkSheetMode = null },
+      sheetState = sheetState,
+    ) {
+      BulkUploadProxiesSheetContent(
+        initialMode = bulkSheetMode!!,
+        onDismiss = { bulkSheetMode = null },
+        onUpload = { parsedList, mode, labelPrefix, duration ->
+          onAddBulkProxies(parsedList, mode, labelPrefix, duration)
+          bulkSheetMode = null
         },
       )
     }
@@ -452,6 +517,7 @@ private fun RotatingSectionHeader(
   onToggleAutoRotate: () -> Unit,
   onRotateNext: () -> Unit,
   onAddRotating: () -> Unit,
+  onBulkRotating: () -> Unit,
 ) {
   Card(
     colors =
@@ -492,15 +558,27 @@ private fun RotatingSectionHeader(
             )
           }
         }
-        OutlinedButton(
-          onClick = onAddRotating,
-          shape = RoundedCornerShape(10.dp),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-          modifier = Modifier.testTag("add_rotating_proxy_button"),
-        ) {
-          Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Add")
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedButton(
+            onClick = onBulkRotating,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("bulk_rotating_proxy_button"),
+          ) {
+            Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Bulk")
+          }
+          OutlinedButton(
+            onClick = onAddRotating,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("add_rotating_proxy_button"),
+          ) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Add")
+          }
         }
       }
 
@@ -543,6 +621,7 @@ private fun RotatingSectionHeader(
 private fun StickySectionHeader(
   count: Int,
   onAddSticky: () -> Unit,
+  onBulkSticky: () -> Unit,
 ) {
   Card(
     colors =
@@ -579,15 +658,27 @@ private fun StickySectionHeader(
           )
         }
       }
-      OutlinedButton(
-        onClick = onAddSticky,
-        shape = RoundedCornerShape(10.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        modifier = Modifier.testTag("add_sticky_proxy_button"),
-      ) {
-        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("Add")
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(
+          onClick = onBulkSticky,
+          shape = RoundedCornerShape(10.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+          modifier = Modifier.testTag("bulk_sticky_proxy_button"),
+        ) {
+          Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Bulk")
+        }
+        OutlinedButton(
+          onClick = onAddSticky,
+          shape = RoundedCornerShape(10.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+          modifier = Modifier.testTag("add_sticky_proxy_button"),
+        ) {
+          Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Add")
+        }
       }
     }
   }
@@ -636,6 +727,7 @@ private fun EmptyProxySectionCard(
   buttonLabel: String,
   isRotating: Boolean,
   onAddClick: () -> Unit,
+  onBulkClick: () -> Unit,
 ) {
   Card(
     colors =
@@ -663,10 +755,17 @@ private fun EmptyProxySectionCard(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      OutlinedButton(onClick = onAddClick, shape = RoundedCornerShape(10.dp)) {
-        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(buttonLabel)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onAddClick, shape = RoundedCornerShape(10.dp)) {
+          Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(buttonLabel)
+        }
+        Button(onClick = onBulkClick, shape = RoundedCornerShape(10.dp)) {
+          Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Bulk IP")
+        }
       }
     }
   }
@@ -1082,6 +1181,259 @@ private fun AddProxySheetContent(
         modifier = Modifier.weight(1f).testTag("save_proxy_button"),
       ) {
         Text("Save Proxy", fontWeight = FontWeight.Bold)
+      }
+    }
+  }
+}
+
+@Composable
+private fun BulkUploadProxiesSheetContent(
+  initialMode: ProxyMode,
+  onDismiss: () -> Unit,
+  onUpload: (
+    parsedList: List<ParsedProxy>,
+    mode: ProxyMode,
+    labelPrefix: String,
+    stickyDuration: String,
+  ) -> Unit,
+) {
+  val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
+  var mode by remember { mutableStateOf(initialMode) }
+  var defaultProtocol by remember { mutableStateOf(ProxyProtocol.HTTP) }
+  var stickyDuration by remember { mutableStateOf("10 min") }
+  var labelPrefix by remember { mutableStateOf("") }
+  var bulkInput by remember { mutableStateOf("") }
+  var importedFileName by remember { mutableStateOf<String?>(null) }
+  var fileError by remember { mutableStateOf<String?>(null) }
+
+  val filePickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      coroutineScope.launch {
+        fileError = null
+        val loaded =
+          withContext(Dispatchers.IO) {
+            runCatching {
+              context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                reader.readText()
+              } ?: ""
+            }
+          }
+        loaded
+          .onSuccess { text ->
+            bulkInput =
+              if (bulkInput.isBlank()) text
+              else "${bulkInput.trimEnd()}\n$text"
+            importedFileName = uri.lastPathSegment?.substringAfterLast('/') ?: "proxy_list.txt"
+          }
+          .onFailure { err ->
+            fileError = err.message ?: "Could not read selected file"
+          }
+      }
+    }
+
+  val parseResult =
+    remember(bulkInput, defaultProtocol) {
+      ProxyManager.parseBulkProxyList(bulkInput, defaultProtocol)
+    }
+
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Text(
+      text = "Bulk IP / Proxy Upload",
+      style = MaterialTheme.typography.headlineSmall,
+    )
+    Text(
+      text = "Paste multiple IPs (1 per line) or import a .txt / .csv file.",
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+      ProxyMode.entries.forEachIndexed { index, item ->
+        SegmentedButton(
+          selected = mode == item,
+          onClick = { mode = item },
+          shape = SegmentedButtonDefaults.itemShape(
+            index = index,
+            count = ProxyMode.entries.size,
+          ),
+        ) {
+          Text(item.label)
+        }
+      }
+    }
+
+    Text("Default Protocol (if line has no http:// or socks5://)", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      ProxyProtocol.entries.forEach { proto ->
+        FilterChip(
+          selected = defaultProtocol == proto,
+          onClick = { defaultProtocol = proto },
+          label = { Text(proto.label) },
+        )
+      }
+    }
+
+    if (mode == ProxyMode.STICKY) {
+      Text("Sticky IP Session Duration", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("10 min", "30 min", "1 hour", "Static IP").forEach { dur ->
+          FilterChip(
+            selected = stickyDuration == dur,
+            onClick = { stickyDuration = dur },
+            label = { Text(dur) },
+          )
+        }
+      }
+    }
+
+    OutlinedTextField(
+      value = labelPrefix,
+      onValueChange = { labelPrefix = it },
+      label = { Text("Batch Name Prefix (optional)") },
+      placeholder = {
+        Text(
+          if (mode == ProxyMode.STICKY) "e.g. US Sticky"
+          else "e.g. Rotating Pool"
+        )
+      },
+      singleLine = true,
+      modifier = Modifier.fillMaxWidth(),
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      OutlinedButton(
+        onClick = {
+          filePickerLauncher.launch(arrayOf("text/plain", "text/csv", "text/*"))
+        },
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.weight(1f).testTag("bulk_import_file_button"),
+      ) {
+        Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          text = importedFileName?.let { "Loaded: $it" } ?: "Import .txt / .csv File",
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (bulkInput.isNotBlank()) {
+        OutlinedButton(
+          onClick = {
+            bulkInput = ""
+            importedFileName = null
+            fileError = null
+          },
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Text("Clear")
+        }
+      }
+    }
+
+    if (fileError != null) {
+      Text(
+        text = fileError!!,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.error,
+      )
+    }
+
+    OutlinedTextField(
+      value = bulkInput,
+      onValueChange = { bulkInput = it },
+      label = { Text("Paste IPs / Proxies *") },
+      placeholder = {
+        Text(
+          "192.168.1.10:8080\ngate.proxy.com:7000:user:pass\nsocks5://user:pass@10.0.0.5:1080"
+        )
+      },
+      minLines = 6,
+      maxLines = 10,
+      modifier = Modifier.fillMaxWidth().testTag("bulk_proxy_text_input"),
+    )
+
+    Surface(
+      color =
+        when {
+          parseResult.parsed.isNotEmpty() ->
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+          bulkInput.isNotBlank() ->
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+          else ->
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+      shape = RoundedCornerShape(12.dp),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Text(
+          text =
+            buildString {
+              append("Valid IPs ready: ${parseResult.parsed.size}")
+              if (parseResult.skippedDuplicates > 0) {
+                append(" • Duplicates skipped: ${parseResult.skippedDuplicates}")
+              }
+              if (parseResult.invalidLines.isNotEmpty()) {
+                append(" • Invalid: ${parseResult.invalidLines.size}")
+              }
+            },
+          style = MaterialTheme.typography.labelLarge,
+        )
+        if (parseResult.invalidLines.isNotEmpty()) {
+          val preview = parseResult.invalidLines.take(2).joinToString(" | ")
+          Text(
+            text = "Invalid line preview: $preview",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        } else {
+          Text(
+            text =
+              "Formats: ip:port, ip:port:user:pass, user:pass@ip:port, http://..., socks5://..., or CSV",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+        Text("Cancel")
+      }
+      Button(
+        onClick = {
+          onUpload(parseResult.parsed, mode, labelPrefix, stickyDuration)
+        },
+        enabled = parseResult.parsed.isNotEmpty(),
+        modifier = Modifier.weight(1f).testTag("upload_bulk_proxies_button"),
+      ) {
+        Text(
+          text =
+            if (parseResult.parsed.isNotEmpty()) "Upload ${parseResult.parsed.size} IPs"
+            else "Upload IPs",
+          fontWeight = FontWeight.Bold,
+        )
       }
     }
   }

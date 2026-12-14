@@ -282,6 +282,7 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
             ProxiesScreen(
               uiState = uiState,
               onAddProxy = viewModel::addProxy,
+              onAddBulkProxies = viewModel::addBulkProxies,
               onSetActiveProxy = viewModel::setActiveProxy,
               onToggleAutoRotatePool = viewModel::toggleAutoRotatePool,
               onRotateNextNow = viewModel::rotateNextProxyNow,

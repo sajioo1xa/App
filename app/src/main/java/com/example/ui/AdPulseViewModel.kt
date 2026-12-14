@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.detector.AdScanResult
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.ParsedProxy
 import com.example.data.detector.ProxyManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PhoneProfileEntity
@@ -362,6 +363,25 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         testProxyInternal(activeEntity, showToast = false)
       }
       toastMessage.value = "${mode.label} proxy added: ${added.label}"
+    }
+  }
+
+  fun addBulkProxies(
+    parsedList: List<ParsedProxy>,
+    mode: ProxyMode,
+    labelPrefix: String,
+    stickyDuration: String,
+  ) {
+    if (parsedList.isEmpty()) return
+    viewModelScope.launch {
+      val inserted =
+        repository.addBulkProxies(
+          parsedList = parsedList,
+          mode = mode,
+          labelPrefix = labelPrefix,
+          stickyDuration = stickyDuration,
+        )
+      toastMessage.value = "Uploaded $inserted ${mode.label} proxies"
     }
   }
 

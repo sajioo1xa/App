@@ -33,15 +33,24 @@ data class ProxyTestResult(
   val error: String = "",
 )
 
+data class BulkProxyParseResult(
+  val parsed: List<ParsedProxy>,
+  val invalidLines: List<String>,
+  val skippedDuplicates: Int,
+)
+
 object ProxyManager {
 
   private val directExecutor = Executor { runnable -> runnable.run() }
 
-  fun parseProxyString(raw: String): ParsedProxy? {
+  fun parseProxyString(
+    raw: String,
+    defaultProtocol: ProxyProtocol = ProxyProtocol.HTTP,
+  ): ParsedProxy? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
 
-    var protocol = ProxyProtocol.HTTP
+    var protocol = defaultProtocol
     var working = trimmed
 
     when {
@@ -94,6 +103,63 @@ object ProxyManager {
       return ParsedProxy(protocol, host, port, user, pass)
     }
     return null
+  }
+
+  fun parseBulkProxyList(
+    rawText: String,
+    defaultProtocol: ProxyProtocol = ProxyProtocol.HTTP,
+  ): BulkProxyParseResult {
+    val parsed = mutableListOf<ParsedProxy>()
+    val invalidLines = mutableListOf<String>()
+    val seenKeys = HashSet<String>()
+    var skippedDuplicates = 0
+
+    fun recordCandidate(candidate: String): Boolean {
+      val direct = parseProxyString(candidate, defaultProtocol)
+      val resolved =
+        direct
+          ?: if (candidate.contains(",") && !candidate.contains(":")) {
+            val csvAsColon =
+              candidate.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(":")
+            parseProxyString(csvAsColon, defaultProtocol)
+          } else {
+            null
+          }
+      if (resolved == null) return false
+      val dedupeKey =
+        "${resolved.protocol.name}|${resolved.host.lowercase()}|${resolved.port}|${resolved.username}|${resolved.password}"
+      if (seenKeys.add(dedupeKey)) {
+        parsed.add(resolved)
+      } else {
+        skippedDuplicates++
+      }
+      return true
+    }
+
+    rawText.lineSequence().forEach { rawLine ->
+      val line = rawLine.trim()
+      if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) return@forEach
+
+      if (recordCandidate(line)) return@forEach
+
+      // Support multiple proxies on one line separated by whitespace, semicolon, or comma
+      val tokens =
+        line.split(';', ',', ' ', '\t')
+          .map { it.trim() }
+          .filter { it.isNotEmpty() }
+
+      if (tokens.size > 1 && tokens.all { parseProxyString(it, defaultProtocol) != null }) {
+        tokens.forEach { recordCandidate(it) }
+      } else {
+        invalidLines.add(line)
+      }
+    }
+
+    return BulkProxyParseResult(
+      parsed = parsed,
+      invalidLines = invalidLines,
+      skippedDuplicates = skippedDuplicates,
+    )
   }
 
   fun buildOkHttpClient(proxy: ProxyEntity?): OkHttpClient {

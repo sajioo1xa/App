@@ -300,4 +300,29 @@ class AdsterraDetectorTest {
     assertTrue(initJs.contains("Linux armv8l"))
     assertTrue(initJs.contains("getTimezoneOffset"))
   }
+
+  @Test
+  fun parseBulkProxyList_handlesMultipleFormatsAndDeduplicates() {
+    val raw =
+      """
+      # Comment line
+      192.168.1.10:8080
+      192.168.1.10:8080
+      gate.smartproxy.com:7000:user1:pass1
+      socks5://u2:p2@10.0.0.5:1080
+      45.10.20.30,9000,csvuser,csvpass
+      1.1.1.1:8000, 2.2.2.2:8001
+      not-a-valid-proxy
+      """.trimIndent()
+
+    val result = ProxyManager.parseBulkProxyList(raw, ProxyProtocol.HTTPS)
+    assertEquals(6, result.parsed.size)
+    assertEquals(1, result.skippedDuplicates)
+    assertEquals(listOf("not-a-valid-proxy"), result.invalidLines)
+    assertEquals(ProxyProtocol.HTTPS, result.parsed[0].protocol)
+    assertEquals(ProxyProtocol.SOCKS5, result.parsed[2].protocol)
+    assertEquals("csvuser", result.parsed[3].username)
+    assertEquals("1.1.1.1", result.parsed[4].host)
+    assertEquals("2.2.2.2", result.parsed[5].host)
+  }
 }
