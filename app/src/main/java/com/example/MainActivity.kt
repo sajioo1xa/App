@@ -14,12 +14,16 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -38,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -49,14 +54,18 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.ui.AdPulseViewModel
+import com.example.ui.screens.AutomationScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.PhonesScreen
+import com.example.ui.screens.ProxiesScreen
 import com.example.ui.screens.WebsitesScreen
 import com.example.ui.theme.AdPulseTheme
 
 private const val ROUTE_WEBSITES = "websites"
 private const val ROUTE_PHONES = "phones"
+private const val ROUTE_AUTOMATION = "automation"
+private const val ROUTE_PROXIES = "proxies"
 private const val ROUTE_LOGS = "logs"
 private const val ROUTE_INSPECTOR = "inspector?websiteId={websiteId}&url={url}"
 
@@ -85,6 +94,20 @@ private val topTabs =
       testTag = "nav_tab_phones",
     ),
     TopTab(
+      route = ROUTE_AUTOMATION,
+      labelRes = R.string.nav_automation,
+      selectedIcon = Icons.Filled.PlayCircle,
+      unselectedIcon = Icons.Outlined.PlayCircle,
+      testTag = "nav_tab_automation",
+    ),
+    TopTab(
+      route = ROUTE_PROXIES,
+      labelRes = R.string.nav_proxies,
+      selectedIcon = Icons.Filled.Dns,
+      unselectedIcon = Icons.Outlined.Dns,
+      testTag = "nav_tab_proxies",
+    ),
+    TopTab(
       route = ROUTE_LOGS,
       labelRes = R.string.nav_logs,
       selectedIcon = Icons.Filled.History,
@@ -108,6 +131,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val automationState by viewModel.automationState.collectAsStateWithLifecycle()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val currentRoute = backStackEntry?.destination?.route ?: ROUTE_WEBSITES
@@ -131,6 +155,7 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
   }
 
   fun openInspector(websiteId: Long?, url: String) {
+    viewModel.prepareProxyBeforeLiveOpen()
     val encoded = Uri.encode(url)
     val idArg = websiteId ?: -1L
     navController.navigate("inspector?websiteId=$idArg&url=$encoded")
@@ -160,7 +185,13 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
                     contentDescription = stringResource(tab.labelRes),
                   )
                 },
-                label = { Text(stringResource(tab.labelRes)) },
+                label = {
+                  Text(
+                    text = stringResource(tab.labelRes),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
                 modifier = Modifier.testTag(tab.testTag),
               )
             }
@@ -203,10 +234,20 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
               onAddWebsite = viewModel::addWebsite,
               onQuickScanWebsite = viewModel::quickScanWebsite,
               onOpenLiveInspector = ::openInspector,
+              onOpenAutomationForSite = { site ->
+                viewModel.prepareAutomationWebsite(
+                  websiteId = site.id,
+                  url = site.url,
+                  name = site.name,
+                  zoneKey = site.expectedZoneKey,
+                )
+                navigateToTab(ROUTE_AUTOMATION)
+              },
               onQuickScanRawUrl = viewModel::quickScanRawUrl,
               onDismissQuickBanner = viewModel::dismissQuickBanner,
               onDeleteWebsite = viewModel::deleteWebsite,
               onSwitchPhoneTab = { navigateToTab(ROUTE_PHONES) },
+              onSwitchProxyTab = { navigateToTab(ROUTE_PROXIES) },
             )
           }
 
@@ -216,8 +257,36 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
               onAddCustomPhone = viewModel::addCustomPhone,
               onGenerateBatchPhones = viewModel::generateBatchPhones,
               onSetActivePhone = viewModel::setActivePhone,
+              onAssignProxyToPhone = viewModel::assignProxyToPhone,
+              onTestProxy = viewModel::testProxy,
               onToggleCleanSession = viewModel::toggleCleanSession,
               onDeletePhone = viewModel::deletePhone,
+              onNavigateToProxies = { navigateToTab(ROUTE_PROXIES) },
+            )
+          }
+
+          composable(ROUTE_AUTOMATION) {
+            AutomationScreen(
+              uiState = uiState,
+              automationState = automationState,
+              scrollCommands = viewModel.automationScrollCommands,
+              onStartAutomation = viewModel::startAutomation,
+              onStopAutomation = viewModel::stopAutomation,
+              onWatchSlot = viewModel::watchAutomationSlot,
+              onReportWatchedDomResult = viewModel::reportWatchedSlotDomResult,
+              onNavigateToProxies = { navigateToTab(ROUTE_PROXIES) },
+            )
+          }
+
+          composable(ROUTE_PROXIES) {
+            ProxiesScreen(
+              uiState = uiState,
+              onAddProxy = viewModel::addProxy,
+              onSetActiveProxy = viewModel::setActiveProxy,
+              onToggleAutoRotatePool = viewModel::toggleAutoRotatePool,
+              onRotateNextNow = viewModel::rotateNextProxyNow,
+              onTestProxy = viewModel::testProxy,
+              onDeleteProxy = viewModel::deleteProxy,
             )
           }
 
@@ -253,7 +322,13 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
               expectedZoneKey = expectedZoneKey,
               activePhone = uiState.activePhone,
               allPhones = uiState.phoneProfiles,
+              activeProxy = uiState.activeProxy,
+              allProxies = uiState.proxies,
+              testingProxyIds = uiState.testingProxyIds,
               onSelectPhone = viewModel::setActivePhone,
+              onSelectProxy = viewModel::setActiveProxy,
+              onAssignProxyToPhone = viewModel::assignProxyToPhone,
+              onTestProxy = viewModel::testProxy,
               onRecordLiveCheck = viewModel::recordLiveCheckResult,
               onNavigateBack = { navController.popBackStack() },
             )

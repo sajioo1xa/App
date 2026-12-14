@@ -31,6 +31,28 @@ data class PhoneProfileEntity(
   val cleanSession: Boolean = true,
   val isActive: Boolean = false,
   val isPreset: Boolean = false,
+  val assignedProxyId: Long? = null,
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "proxies")
+data class ProxyEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val label: String,
+  val mode: String = "ROTATING",
+  val protocol: String = "HTTP",
+  val host: String,
+  val port: Int,
+  val username: String = "",
+  val password: String = "",
+  val stickyDuration: String = "10 min",
+  val stickySessionId: String = "",
+  val isActive: Boolean = false,
+  val lastVerifiedIp: String = "",
+  val lastCountry: String = "",
+  val lastLatencyMs: Long = 0L,
+  val lastTestError: String = "",
+  val lastTestedAt: Long? = null,
   val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -48,4 +70,5 @@ data class ScanLogEntity(
   val detectedCount: Int,
   val detectedDetails: String,
   val checkedAt: Long = System.currentTimeMillis(),
+  val proxyLabel: String = "Direct",
 )

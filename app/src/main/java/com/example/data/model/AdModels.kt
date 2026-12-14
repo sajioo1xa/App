@@ -20,3 +20,24 @@ enum class AdFormat(val label: String) {
   POPUNDER("Popunder"),
   DIRECT_LINK("Direct Link"),
 }
+
+enum class ProxyMode(val label: String) {
+  ROTATING("Rotating"),
+  STICKY("Sticky");
+
+  companion object {
+    fun fromName(name: String): ProxyMode =
+      entries.firstOrNull { it.name == name } ?: ROTATING
+  }
+}
+
+enum class ProxyProtocol(val label: String, val scheme: String) {
+  HTTP("HTTP", "http"),
+  HTTPS("HTTPS", "https"),
+  SOCKS5("SOCKS5", "socks5");
+
+  companion object {
+    fun fromName(name: String): ProxyProtocol =
+      entries.firstOrNull { it.name == name } ?: HTTP
+  }
+}

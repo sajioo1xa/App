@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -46,13 +47,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -61,6 +68,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,8 +95,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.LiveDomReport
+import com.example.data.detector.ProxyManager
 import com.example.data.local.PhoneProfileEntity
+import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
+import com.example.data.model.ProxyMode
+import com.example.data.model.ProxyProtocol
 import com.example.ui.components.AdStatusBadge
 import com.example.ui.components.statusColors
 import java.util.Collections
@@ -102,11 +114,18 @@ fun InspectorScreen(
   expectedZoneKey: String,
   activePhone: PhoneProfileEntity?,
   allPhones: List<PhoneProfileEntity>,
+  activeProxy: ProxyEntity?,
+  allProxies: List<ProxyEntity>,
+  testingProxyIds: Set<Long>,
   onSelectPhone: (Long) -> Unit,
+  onSelectProxy: (Long?) -> Unit,
+  onAssignProxyToPhone: (phoneId: Long, proxyId: Long?) -> Unit,
+  onTestProxy: (ProxyEntity) -> Unit,
   onRecordLiveCheck: (
     websiteId: Long?,
     url: String,
     phone: PhoneProfileEntity,
+    proxy: ProxyEntity?,
     status: AdStatus,
     loadTimeMs: Long,
     detectedCount: Int,
@@ -126,6 +145,7 @@ fun InspectorScreen(
   var webViewGeneration by remember { mutableIntStateOf(0) }
   var loadStartMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var lastLoadTimeMs by remember { mutableLongStateOf(0L) }
+  var proxyAuthAttempts by remember { mutableIntStateOf(0) }
 
   val interceptedNetworkUrls = remember { mutableStateListOf<String>() }
   val consoleLogs = remember { mutableStateListOf<String>() }
@@ -134,12 +154,19 @@ fun InspectorScreen(
 
   var showDiagnosticsSheet by remember { mutableStateOf(false) }
   var showPhonePickerSheet by remember { mutableStateOf(false) }
+  var showProxyPickerSheet by remember { mutableStateOf(false) }
 
   val context = LocalContext.current
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var isDestroyed by remember { mutableStateOf(false) }
+
+  val effectiveProxy =
+    remember(activePhone, activeProxy, allProxies) {
+      ProxyManager.resolveEffectiveProxy(activePhone, activeProxy, allProxies)
+    }
+  val isTestingEffectiveProxy = effectiveProxy?.id in testingProxyIds
 
   val liveStatus =
     remember(
@@ -181,16 +208,25 @@ fun InspectorScreen(
     return buildString {
       appendLine("URL: $currentUrl")
       appendLine("Phone: ${activePhone?.label ?: "Default"}")
+      appendLine(
+        "Phone Network: " +
+          if (effectiveProxy != null) {
+            val ip = effectiveProxy.lastVerifiedIp.ifBlank { "${effectiveProxy.host}:${effectiveProxy.port}" }
+            "${ProxyMode.fromName(effectiveProxy.mode).label} • ${effectiveProxy.label} ($ip)"
+          } else {
+            "Direct (No Proxy)"
+          }
+      )
       appendLine("Verdict: ${liveStatus.label} (${lastLoadTimeMs}ms)")
       appendLine("Adsterra Network Requests (${interceptedNetworkUrls.size}):")
       if (interceptedNetworkUrls.isEmpty()) appendLine("  • None captured")
       else interceptedNetworkUrls.take(20).forEach { appendLine("  • $it") }
       appendLine("DOM Ad Scripts (${r?.scriptUrls?.size ?: 0}):")
-      if (r?.scriptUrls.isNullOrEmpty()) appendLine("  • None")
-      else r?.scriptUrls?.forEach { appendLine("  • $it") }
+      if (r == null || r.scriptUrls.isEmpty()) appendLine("  • None")
+      else r.scriptUrls.forEach { appendLine("  • $it") }
       appendLine("atOptions / Placement Keys (${r?.atOptionKeys?.size ?: 0}):")
-      if (r?.atOptionKeys.isNullOrEmpty()) appendLine("  • None")
-      else r?.atOptionKeys?.forEach { appendLine("  • $it") }
+      if (r == null || r.atOptionKeys.isEmpty()) appendLine("  • None")
+      else r.atOptionKeys.forEach { appendLine("  • $it") }
       appendLine(
         "Visible Ad Iframes: ${r?.visibleAdIframes ?: 0} / Total Iframes: ${r?.totalIframes ?: 0}"
       )
@@ -238,6 +274,7 @@ fun InspectorScreen(
             websiteId,
             currentUrl,
             activePhone,
+            effectiveProxy,
             liveStatus,
             lastLoadTimeMs,
             count,
@@ -251,7 +288,12 @@ fun InspectorScreen(
     }
   }
 
-  fun prepareAndLoadUrl(wv: WebView?, urlToLoad: String, phone: PhoneProfileEntity?) {
+  fun prepareAndLoadUrl(
+    wv: WebView?,
+    urlToLoad: String,
+    phone: PhoneProfileEntity?,
+    proxy: ProxyEntity?,
+  ) {
     if (wv == null || isDestroyed) return
     syncNetworkSet.clear()
     interceptedNetworkUrls.clear()
@@ -260,6 +302,7 @@ fun InspectorScreen(
     pageError = null
     rendererCrashed = false
     hasLoggedCurrentLoad = false
+    proxyAuthAttempts = 0
     isLoading = true
     loadStartMs = System.currentTimeMillis()
 
@@ -271,18 +314,23 @@ fun InspectorScreen(
         emptyMap()
       }
 
-    if (phone?.cleanSession == true) {
-      wv.clearCache(false)
-      wv.clearFormData()
-      CookieManager.getInstance().removeAllCookies {
-        mainHandler.post {
-          if (!isDestroyed && webViewRef === wv) {
-            wv.loadUrl(urlToLoad, headers)
+    ProxyManager.applyWebViewProxy(proxy) {
+      mainHandler.post {
+        if (isDestroyed || webViewRef !== wv) return@post
+        if (phone?.cleanSession == true) {
+          wv.clearCache(false)
+          wv.clearFormData()
+          CookieManager.getInstance().removeAllCookies {
+            mainHandler.post {
+              if (!isDestroyed && webViewRef === wv) {
+                wv.loadUrl(urlToLoad, headers)
+              }
+            }
           }
+        } else {
+          wv.loadUrl(urlToLoad, headers)
         }
       }
-    } else {
-      wv.loadUrl(urlToLoad, headers)
     }
   }
 
@@ -290,13 +338,30 @@ fun InspectorScreen(
     onDispose {
       isDestroyed = true
       mainHandler.removeCallbacksAndMessages(null)
+      ProxyManager.applyWebViewProxy(null) {}
     }
   }
 
-  LaunchedEffect(webViewRef, activePhone?.id, normalizedInitialUrl) {
+  LaunchedEffect(
+    webViewRef,
+    activePhone?.id,
+    effectiveProxy?.id,
+    effectiveProxy?.host,
+    effectiveProxy?.port,
+    normalizedInitialUrl,
+  ) {
     val wv = webViewRef
     if (wv != null && !rendererCrashed) {
-      prepareAndLoadUrl(wv, normalizedInitialUrl, activePhone)
+      prepareAndLoadUrl(wv, normalizedInitialUrl, activePhone, effectiveProxy)
+    }
+  }
+
+  LaunchedEffect(effectiveProxy?.id) {
+    if (effectiveProxy != null &&
+      effectiveProxy.lastVerifiedIp.isBlank() &&
+      effectiveProxy.lastTestError.isBlank()
+    ) {
+      onTestProxy(effectiveProxy)
     }
   }
 
@@ -385,7 +450,7 @@ fun InspectorScreen(
                 rendererCrashed = false
                 webViewGeneration++
               } else {
-                prepareAndLoadUrl(webViewRef, currentUrl, activePhone)
+                prepareAndLoadUrl(webViewRef, currentUrl, activePhone, effectiveProxy)
               }
             },
             modifier = Modifier.testTag("inspector_reload_button"),
@@ -441,7 +506,7 @@ fun InspectorScreen(
             modifier = Modifier.fillMaxWidth(),
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -451,23 +516,129 @@ fun InspectorScreen(
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
               )
-              if (activePhone.cleanSession) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+              Spacer(modifier = Modifier.width(6.dp))
+              Surface(
+                color =
+                  if (effectiveProxy == null) MaterialTheme.colorScheme.surface
+                  else MaterialTheme.colorScheme.primaryContainer,
+                contentColor =
+                  if (effectiveProxy == null) MaterialTheme.colorScheme.onSurfaceVariant
+                  else MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier =
+                  Modifier.testTag("inspector_switch_proxy_button")
+                    .clickable { showProxyPickerSheet = true },
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
                   Icon(
-                    Icons.Filled.CleaningServices,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    imageVector =
+                      when {
+                        effectiveProxy == null -> Icons.Filled.Public
+                        effectiveProxy.mode == ProxyMode.ROTATING.name -> Icons.Filled.Autorenew
+                        else -> Icons.Filled.Lock
+                      },
+                    contentDescription = "Switch phone proxy",
                     modifier = Modifier.size(12.dp),
                   )
-                  Spacer(modifier = Modifier.width(3.dp))
+                  Spacer(modifier = Modifier.width(4.dp))
                   Text(
-                    text = "Clean Session",
+                    text =
+                      if (effectiveProxy == null) {
+                        "Direct"
+                      } else {
+                        val ipDisplay =
+                          if (effectiveProxy.lastVerifiedIp.isNotBlank()) {
+                            val country =
+                              if (effectiveProxy.lastCountry.isNotBlank()) " ${effectiveProxy.lastCountry}"
+                              else ""
+                            "${effectiveProxy.lastVerifiedIp}$country"
+                          } else {
+                            effectiveProxy.host
+                          }
+                        "Live: $ipDisplay"
+                      },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
+              if (effectiveProxy != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Surface(
+                  color = MaterialTheme.colorScheme.surface,
+                  contentColor = MaterialTheme.colorScheme.primary,
+                  shape = RoundedCornerShape(8.dp),
+                  modifier =
+                    Modifier.testTag("inspector_check_ip_button")
+                      .clickable(enabled = !isTestingEffectiveProxy) {
+                        onTestProxy(effectiveProxy)
+                      },
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                  ) {
+                    if (isTestingEffectiveProxy) {
+                      CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(11.dp),
+                      )
+                    } else {
+                      Icon(
+                        imageVector = Icons.Filled.Speed,
+                        contentDescription = "Verify proxy IP",
+                        modifier = Modifier.size(12.dp),
+                      )
+                    }
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("IP", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+              if (activePhone.cleanSession) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                  Icons.Filled.CleaningServices,
+                  contentDescription = "Clean Session",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(13.dp),
+                )
+              }
+            }
+          }
+        }
+
+        if (effectiveProxy != null &&
+          effectiveProxy.protocol == ProxyProtocol.SOCKS5.name &&
+          effectiveProxy.username.isNotBlank()
+        ) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Info,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+              )
+              Text(
+                text =
+                  "WebView cannot authenticate SOCKS5 proxies with username/password. Use HTTP/HTTPS proxy for live browser traffic (Quick Scan still supports SOCKS5 auth).",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f),
+              )
             }
           }
         }
@@ -638,6 +809,21 @@ fun InspectorScreen(
                           }
                         }
 
+                        override fun onReceivedHttpAuthRequest(
+                          view: WebView?,
+                          handler: HttpAuthHandler?,
+                          host: String?,
+                          realm: String?,
+                        ) {
+                          val proxy = effectiveProxy
+                          if (proxy != null && proxy.username.isNotBlank() && proxyAuthAttempts < 2) {
+                            proxyAuthAttempts++
+                            handler?.proceed(proxy.username, proxy.password)
+                          } else {
+                            handler?.cancel()
+                          }
+                        }
+
                         override fun onRenderProcessGone(
                           view: WebView?,
                           detail: RenderProcessGoneDetail?,
@@ -793,6 +979,20 @@ fun InspectorScreen(
 
   if (showPhonePickerSheet) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var phoneSearch by remember { mutableStateOf("") }
+    val filteredSheetPhones =
+      remember(allPhones, phoneSearch) {
+        val q = phoneSearch.trim()
+        if (q.isEmpty()) allPhones
+        else {
+          allPhones.filter {
+            it.label.contains(q, ignoreCase = true) ||
+              it.brand.contains(q, ignoreCase = true) ||
+              it.model.contains(q, ignoreCase = true) ||
+              it.osVersion.contains(q, ignoreCase = true)
+          }
+        }
+      }
     ModalBottomSheet(
       onDismissRequest = { showPhonePickerSheet = false },
       sheetState = sheetState,
@@ -805,11 +1005,20 @@ fun InspectorScreen(
           text = "Switch Phone Profile (${allPhones.size})",
           style = MaterialTheme.typography.headlineSmall,
         )
+        OutlinedTextField(
+          value = phoneSearch,
+          onValueChange = { phoneSearch = it },
+          singleLine = true,
+          placeholder = { Text("Search brand, model, or OS…") },
+          leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("inspector_phone_search_input"),
+        )
         LazyColumn(
           modifier = Modifier.fillMaxWidth().height(340.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(items = allPhones, key = { it.id }) { phone ->
+          items(items = filteredSheetPhones, key = { it.id }) { phone ->
             val selected = phone.id == activePhone?.id
             Surface(
               color =
@@ -845,6 +1054,108 @@ fun InspectorScreen(
                     imageVector = Icons.Filled.CheckCircle,
                     contentDescription = "Active",
                     tint = MaterialTheme.colorScheme.secondary,
+                  )
+                }
+              }
+            }
+          }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+      }
+    }
+  }
+
+  if (showProxyPickerSheet) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { showProxyPickerSheet = false },
+      sheetState = sheetState,
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "Phone Proxy Network",
+          style = MaterialTheme.typography.headlineSmall,
+        )
+        Surface(
+          color =
+            if (effectiveProxy == null) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+          shape = RoundedCornerShape(14.dp),
+          modifier =
+            Modifier.fillMaxWidth().clickable {
+              if (activePhone != null && activePhone.assignedProxyId != null) {
+                onAssignProxyToPhone(activePhone.id, null)
+              }
+              onSelectProxy(null)
+              showProxyPickerSheet = false
+            },
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column {
+              Text("Direct Connection (No Proxy)", style = MaterialTheme.typography.titleSmall)
+              Text("Use device default network IP", style = MaterialTheme.typography.labelSmall)
+            }
+            if (effectiveProxy == null) {
+              Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = "Active",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+        }
+        LazyColumn(
+          modifier = Modifier.fillMaxWidth().height(280.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(items = allProxies, key = { it.id }) { proxy ->
+            val selected = proxy.id == effectiveProxy?.id
+            val isRot = proxy.mode == ProxyMode.ROTATING.name
+            Surface(
+              color =
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+              shape = RoundedCornerShape(14.dp),
+              border =
+                if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+              modifier =
+                Modifier.fillMaxWidth().clickable {
+                  if (activePhone != null && activePhone.assignedProxyId != null) {
+                    onAssignProxyToPhone(activePhone.id, null)
+                  }
+                  onSelectProxy(proxy.id)
+                  showProxyPickerSheet = false
+                },
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "${if (isRot) "[Rotating]" else "[Sticky]"} ${proxy.label}",
+                    style = MaterialTheme.typography.titleSmall,
+                  )
+                  val ipSuffix =
+                    if (proxy.lastVerifiedIp.isNotBlank()) " • IP ${proxy.lastVerifiedIp}" else ""
+                  Text(
+                    text = "${proxy.protocol} • ${proxy.host}:${proxy.port}$ipSuffix",
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                }
+                if (selected) {
+                  Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = "Active",
+                    tint = MaterialTheme.colorScheme.primary,
                   )
                 }
               }

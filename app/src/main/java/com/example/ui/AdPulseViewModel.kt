@@ -1,16 +1,25 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.detector.AdScanResult
+import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.ProxyManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PhoneProfileEntity
+import com.example.data.local.ProxyEntity
 import com.example.data.local.ScanLogEntity
 import com.example.data.local.WebsiteEntity
 import com.example.data.model.AdStatus
+import com.example.data.model.AutomationConfig
+import com.example.data.model.AutomationScrollCommand
+import com.example.data.model.AutomationState
+import com.example.data.model.ProxyMode
 import com.example.data.repository.InspectorRepository
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -21,6 +30,11 @@ data class MainUiState(
   val websites: List<WebsiteEntity> = emptyList(),
   val phoneProfiles: List<PhoneProfileEntity> = emptyList(),
   val activePhone: PhoneProfileEntity? = null,
+  val proxies: List<ProxyEntity> = emptyList(),
+  val activeProxy: ProxyEntity? = null,
+  val effectiveActiveProxy: ProxyEntity? = null,
+  val autoRotatePool: Boolean = false,
+  val testingProxyIds: Set<Long> = emptySet(),
   val scanLogs: List<ScanLogEntity> = emptyList(),
   val scanningWebsiteIds: Set<Long> = emptySet(),
   val isQuickCheckingUrl: Boolean = false,
@@ -34,9 +48,17 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     InspectorRepository(
       websiteDao = db.websiteDao(),
       phoneProfileDao = db.phoneProfileDao(),
+      proxyDao = db.proxyDao(),
       scanLogDao = db.scanLogDao(),
     )
 
+  private val automationController = AutomationController(repository)
+  val automationState: StateFlow<AutomationState> = automationController.state
+  val automationScrollCommands: SharedFlow<AutomationScrollCommand> =
+    automationController.scrollCommands
+
+  private val autoRotatePool = MutableStateFlow(false)
+  private val testingProxyIds = MutableStateFlow<Set<Long>>(emptySet())
   private val scanningWebsiteIds = MutableStateFlow<Set<Long>>(emptySet())
   private val isQuickCheckingUrl = MutableStateFlow(false)
   private val quickCheckBanner = MutableStateFlow<AdScanResult?>(null)
@@ -47,6 +69,10 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         repository.websites,
         repository.phoneProfiles,
         repository.activePhone,
+        repository.proxies,
+        repository.activeProxy,
+        autoRotatePool,
+        testingProxyIds,
         repository.scanLogs,
         scanningWebsiteIds,
         isQuickCheckingUrl,
@@ -54,15 +80,29 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         toastMessage,
       ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val websites = values[0] as List<WebsiteEntity>
+        @Suppress("UNCHECKED_CAST")
+        val phones = values[1] as List<PhoneProfileEntity>
+        val activePhone = values[2] as PhoneProfileEntity?
+        @Suppress("UNCHECKED_CAST")
+        val proxies = values[3] as List<ProxyEntity>
+        val activeProxy = values[4] as ProxyEntity?
+        val effectiveProxy = ProxyManager.resolveEffectiveProxy(activePhone, activeProxy, proxies)
+        @Suppress("UNCHECKED_CAST")
         MainUiState(
-          websites = values[0] as List<WebsiteEntity>,
-          phoneProfiles = values[1] as List<PhoneProfileEntity>,
-          activePhone = values[2] as PhoneProfileEntity?,
-          scanLogs = values[3] as List<ScanLogEntity>,
-          scanningWebsiteIds = values[4] as Set<Long>,
-          isQuickCheckingUrl = values[5] as Boolean,
-          quickCheckBanner = values[6] as AdScanResult?,
-          toastMessage = values[7] as String?,
+          websites = websites,
+          phoneProfiles = phones,
+          activePhone = activePhone,
+          proxies = proxies,
+          activeProxy = activeProxy,
+          effectiveActiveProxy = effectiveProxy,
+          autoRotatePool = values[5] as Boolean,
+          testingProxyIds = values[6] as Set<Long>,
+          scanLogs = values[7] as List<ScanLogEntity>,
+          scanningWebsiteIds = values[8] as Set<Long>,
+          isQuickCheckingUrl = values[9] as Boolean,
+          quickCheckBanner = values[10] as AdScanResult?,
+          toastMessage = values[11] as String?,
         )
       }
       .stateIn(
@@ -72,7 +112,14 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
       )
 
   init {
-    viewModelScope.launch { repository.ensureDefaultPhones() }
+    viewModelScope.launch {
+      val prefs = application.getSharedPreferences("adpulse_prefs", Context.MODE_PRIVATE)
+      val alreadySeeded10k = prefs.getBoolean("seeded_10k_phones_v1", false)
+      repository.ensureDefaultPhones(seedTenThousand = !alreadySeeded10k)
+      if (!alreadySeeded10k) {
+        prefs.edit().putBoolean("seeded_10k_phones_v1", true).apply()
+      }
+    }
   }
 
   fun addWebsite(
@@ -104,12 +151,58 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  private suspend fun resolveProxyForOperation(phone: PhoneProfileEntity?): ProxyEntity? {
+    val state = uiState.value
+    val assignedId = phone?.assignedProxyId
+    if (assignedId != null) {
+      val dedicated = state.proxies.firstOrNull { it.id == assignedId }
+      if (dedicated != null) return dedicated
+    }
+
+    val current = state.activeProxy
+    val shouldRotate =
+      state.autoRotatePool &&
+        (current == null || current.mode == ProxyMode.ROTATING.name)
+    return if (shouldRotate) {
+      val rotated = repository.rotateToNextRotatingProxy() ?: current
+      ProxyManager.applyWebViewProxy(rotated) {}
+      rotated
+    } else {
+      current
+    }
+  }
+
+  fun prepareProxyBeforeLiveOpen() {
+    val state = uiState.value
+    val activePhone = state.activePhone
+    val dedicated =
+      activePhone?.assignedProxyId?.let { id -> state.proxies.firstOrNull { it.id == id } }
+    if (dedicated != null) {
+      ProxyManager.applyWebViewProxy(dedicated) {}
+      return
+    }
+    if (!state.autoRotatePool) {
+      ProxyManager.applyWebViewProxy(state.activeProxy) {}
+      return
+    }
+    val current = state.activeProxy
+    if (current != null && current.mode == ProxyMode.STICKY.name) {
+      ProxyManager.applyWebViewProxy(current) {}
+      return
+    }
+    viewModelScope.launch {
+      val rotated = repository.rotateToNextRotatingProxy()
+      ProxyManager.applyWebViewProxy(rotated ?: current) {}
+    }
+  }
+
   fun quickScanWebsite(website: WebsiteEntity) {
     val active = uiState.value.activePhone ?: return
     viewModelScope.launch {
       scanningWebsiteIds.value = scanningWebsiteIds.value + website.id
       try {
-        val result = repository.runQuickScan(website, active)
+        val proxyToUse = resolveProxyForOperation(active)
+        val result = repository.runQuickScan(website, active, proxyToUse)
         toastMessage.value = "${website.name}: ${result.status.label}"
       } finally {
         scanningWebsiteIds.value = scanningWebsiteIds.value - website.id
@@ -119,7 +212,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
 
   fun quickScanRawUrl(rawUrl: String) {
     val active = uiState.value.activePhone ?: return
-    val normalized = com.example.data.detector.AdsterraDetector.normalizeUrl(rawUrl)
+    val normalized = AdsterraDetector.normalizeUrl(rawUrl)
     if (normalized.isBlank()) {
       toastMessage.value = "Please enter a valid website URL"
       return
@@ -127,13 +220,14 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       isQuickCheckingUrl.value = true
       try {
+        val proxyToUse = resolveProxyForOperation(active)
         val tempSite =
           WebsiteEntity(
             id = 0,
             name = normalized,
             url = normalized,
           )
-        val result = repository.runQuickScan(tempSite, active)
+        val result = repository.runQuickScan(tempSite, active, proxyToUse)
         quickCheckBanner.value = result
       } finally {
         isQuickCheckingUrl.value = false
@@ -155,6 +249,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     viewportHeight: Int,
     locale: String,
     cleanSession: Boolean,
+    assignedProxyId: Long? = null,
     activateImmediately: Boolean,
   ) {
     viewModelScope.launch {
@@ -168,6 +263,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         viewportHeight = viewportHeight,
         locale = locale,
         cleanSession = cleanSession,
+        assignedProxyId = assignedProxyId,
         activateImmediately = activateImmediately,
       )
       toastMessage.value = "Phone profile added"
@@ -184,6 +280,29 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
   fun setActivePhone(id: Long) {
     viewModelScope.launch {
       repository.setActivePhone(id)
+      val state = uiState.value
+      val phone = state.phoneProfiles.firstOrNull { it.id == id }
+      val effective = ProxyManager.resolveEffectiveProxy(phone, state.activeProxy, state.proxies)
+      ProxyManager.applyWebViewProxy(effective) {}
+    }
+  }
+
+  fun assignProxyToPhone(phoneId: Long, proxyId: Long?) {
+    viewModelScope.launch {
+      repository.assignProxyToPhone(phoneId, proxyId)
+      val state = uiState.value
+      val target =
+        if (proxyId != null) state.proxies.firstOrNull { it.id == proxyId }
+        else state.activeProxy
+      if (state.activePhone?.id == phoneId) {
+        ProxyManager.applyWebViewProxy(target) {}
+      }
+      if (target != null && target.lastVerifiedIp.isBlank()) {
+        testProxyInternal(target, showToast = false)
+      }
+      toastMessage.value =
+        if (proxyId == null) "Phone now follows connected proxy"
+        else "Dedicated proxy linked to phone"
     }
   }
 
@@ -198,10 +317,112 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun addProxy(
+    label: String,
+    mode: ProxyMode,
+    protocol: String,
+    host: String,
+    port: Int,
+    username: String,
+    password: String,
+    stickyDuration: String,
+    stickySessionId: String,
+    activateImmediately: Boolean,
+  ) {
+    viewModelScope.launch {
+      val added =
+        repository.addProxy(
+          label = label,
+          mode = mode,
+          protocol = protocol,
+          host = host,
+          port = port,
+          username = username,
+          password = password,
+          stickyDuration = stickyDuration,
+          stickySessionId = stickySessionId,
+          activateImmediately = activateImmediately,
+        )
+      if (activateImmediately) {
+        val activeEntity = added.copy(isActive = true)
+        ProxyManager.applyWebViewProxy(activeEntity) {}
+        testProxyInternal(activeEntity, showToast = false)
+      }
+      toastMessage.value = "${mode.label} proxy added: ${added.label}"
+    }
+  }
+
+  fun setActiveProxy(id: Long?) {
+    viewModelScope.launch {
+      val activated = repository.setActiveProxy(id)
+      ProxyManager.applyWebViewProxy(activated) {}
+      if (activated == null) {
+        toastMessage.value = "Switched to Direct (No Proxy)"
+      } else {
+        toastMessage.value = "Proxy live on all phones: ${activated.label}"
+        testProxyInternal(activated, showToast = false)
+      }
+    }
+  }
+
+  fun toggleAutoRotatePool() {
+    autoRotatePool.value = !autoRotatePool.value
+    toastMessage.value =
+      if (autoRotatePool.value) "Auto-Rotate Rotating Pool enabled" else "Auto-Rotate Pool paused"
+  }
+
+  fun rotateNextProxyNow() {
+    viewModelScope.launch {
+      val next = repository.rotateToNextRotatingProxy()
+      if (next != null) {
+        ProxyManager.applyWebViewProxy(next) {}
+        testProxyInternal(next, showToast = false)
+        toastMessage.value = "Rotated to ${next.label}"
+      } else {
+        toastMessage.value = "Add a Rotating proxy first"
+      }
+    }
+  }
+
+  fun testProxy(proxy: ProxyEntity) {
+    viewModelScope.launch { testProxyInternal(proxy, showToast = true) }
+  }
+
+  private suspend fun testProxyInternal(proxy: ProxyEntity, showToast: Boolean) {
+    if (proxy.id in testingProxyIds.value) return
+    testingProxyIds.value = testingProxyIds.value + proxy.id
+    try {
+      val result = repository.testProxy(proxy)
+      if (showToast) {
+        toastMessage.value =
+          if (result.success) {
+            val loc = if (result.country.isNotBlank()) " (${result.country})" else ""
+            "Proxy OK: ${result.ip}$loc • ${result.latencyMs}ms"
+          } else {
+            "Proxy failed: ${result.error}"
+          }
+      }
+    } finally {
+      testingProxyIds.value = testingProxyIds.value - proxy.id
+    }
+  }
+
+  fun deleteProxy(proxy: ProxyEntity) {
+    viewModelScope.launch {
+      val wasActive = proxy.isActive
+      repository.deleteProxy(proxy)
+      if (wasActive) {
+        ProxyManager.applyWebViewProxy(null) {}
+      }
+      toastMessage.value = "Proxy deleted"
+    }
+  }
+
   fun recordLiveCheckResult(
     websiteId: Long?,
     url: String,
     phone: PhoneProfileEntity,
+    proxy: ProxyEntity?,
     status: AdStatus,
     loadTimeMs: Long,
     detectedCount: Int,
@@ -213,6 +434,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         websiteId = websiteId,
         url = url,
         phone = phone,
+        proxy = proxy,
         status = status,
         loadTimeMs = loadTimeMs,
         detectedCount = detectedCount,
@@ -220,6 +442,80 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         details = details,
       )
     }
+  }
+
+  fun prepareAutomationWebsite(
+    websiteId: Long?,
+    url: String,
+    name: String,
+    zoneKey: String,
+  ) {
+    automationController.updateConfig {
+      it.copy(
+        targetWebsiteId = websiteId,
+        targetWebsiteName = name,
+        targetUrl = url,
+        expectedZoneKey = zoneKey,
+      )
+    }
+  }
+
+  fun startAutomation(
+    websiteId: Long?,
+    url: String,
+    name: String,
+    zoneKey: String,
+    concurrentCount: Int,
+    minDurationSec: Int,
+    maxDurationSec: Int,
+    autoScroll: Boolean,
+  ) {
+    val normalized = AdsterraDetector.normalizeUrl(url)
+    if (normalized.isBlank()) {
+      toastMessage.value = "Please select or enter a website URL first"
+      return
+    }
+    if (uiState.value.phoneProfiles.isEmpty()) {
+      toastMessage.value = "Phones are still loading — try again in a moment"
+      return
+    }
+    val config =
+      AutomationConfig(
+        targetWebsiteId = websiteId,
+        targetWebsiteName = name.ifBlank { normalized },
+        targetUrl = normalized,
+        expectedZoneKey = zoneKey,
+        concurrentCount = concurrentCount,
+        minDurationSec = minDurationSec,
+        maxDurationSec = maxDurationSec,
+        autoScroll = autoScroll,
+      )
+    automationController.start(
+      scope = viewModelScope,
+      config = config,
+      phonesProvider = { uiState.value.phoneProfiles },
+      proxiesProvider = { uiState.value.proxies },
+    )
+    toastMessage.value = "Automation started: $concurrentCount random phones running"
+  }
+
+  fun stopAutomation() {
+    automationController.stop()
+    ProxyManager.applyWebViewProxy(uiState.value.effectiveActiveProxy) {}
+    toastMessage.value = "Automation stopped"
+  }
+
+  fun watchAutomationSlot(slotIndex: Int) {
+    automationController.selectWatchedSlot(slotIndex)
+  }
+
+  fun reportWatchedSlotDomResult(
+    sessionId: Long,
+    status: AdStatus,
+    detectedCount: Int,
+    summary: String,
+  ) {
+    automationController.updateWatchedSlotLiveStatus(sessionId, status, detectedCount, summary)
   }
 
   fun clearLogs() {
@@ -231,5 +527,10 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
 
   fun clearToast() {
     toastMessage.value = null
+  }
+
+  override fun onCleared() {
+    automationController.stop()
+    super.onCleared()
   }
 }

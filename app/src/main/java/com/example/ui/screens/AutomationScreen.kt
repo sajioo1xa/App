@@ -1,0 +1,1014 @@
+package com.example.ui.screens
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.ProxyManager
+import com.example.data.model.AdStatus
+import com.example.data.model.AutomationPhoneSlot
+import com.example.data.model.AutomationScrollCommand
+import com.example.data.model.AutomationState
+import com.example.data.model.ProxyMode
+import com.example.ui.MainUiState
+import com.example.ui.components.AdStatusBadge
+import java.util.Collections
+import kotlinx.coroutines.flow.SharedFlow
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AutomationScreen(
+  uiState: MainUiState,
+  automationState: AutomationState,
+  scrollCommands: SharedFlow<AutomationScrollCommand>,
+  onStartAutomation: (
+    websiteId: Long?,
+    url: String,
+    name: String,
+    zoneKey: String,
+    concurrentCount: Int,
+    minDurationSec: Int,
+    maxDurationSec: Int,
+    autoScroll: Boolean,
+  ) -> Unit,
+  onStopAutomation: () -> Unit,
+  onWatchSlot: (Int) -> Unit,
+  onReportWatchedDomResult: (
+    sessionId: Long,
+    status: AdStatus,
+    detectedCount: Int,
+    summary: String,
+  ) -> Unit,
+  onNavigateToProxies: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var selectedWebsiteId by remember(automationState.config.targetWebsiteId) {
+    mutableStateOf(automationState.config.targetWebsiteId)
+  }
+  var targetUrl by remember(automationState.config.targetUrl) {
+    mutableStateOf(
+      automationState.config.targetUrl.ifBlank { uiState.websites.firstOrNull()?.url.orEmpty() }
+    )
+  }
+  var targetName by remember(automationState.config.targetWebsiteName) {
+    mutableStateOf(
+      automationState.config.targetWebsiteName.ifBlank { uiState.websites.firstOrNull()?.name.orEmpty() }
+    )
+  }
+  var targetZoneKey by remember(automationState.config.expectedZoneKey) {
+    mutableStateOf(
+      automationState.config.expectedZoneKey.ifBlank {
+        uiState.websites.firstOrNull()?.expectedZoneKey.orEmpty()
+      }
+    )
+  }
+  var concurrentCount by remember(automationState.config.concurrentCount) {
+    mutableIntStateOf(automationState.config.concurrentCount)
+  }
+  var durationPreset by remember(
+    automationState.config.minDurationSec,
+    automationState.config.maxDurationSec,
+  ) {
+    mutableStateOf(
+      automationState.config.minDurationSec to automationState.config.maxDurationSec
+    )
+  }
+  var autoScroll by remember(automationState.config.autoScroll) {
+    mutableStateOf(automationState.config.autoScroll)
+  }
+  var showWebsiteDropdown by remember { mutableStateOf(false) }
+  var showLiveBrowser by remember { mutableStateOf(true) }
+
+  LaunchedEffect(uiState.websites) {
+    if (targetUrl.isBlank() && uiState.websites.isNotEmpty()) {
+      val first = uiState.websites.first()
+      selectedWebsiteId = first.id
+      targetUrl = first.url
+      targetName = first.name
+      targetZoneKey = first.expectedZoneKey
+    }
+  }
+
+  val watchedSlot =
+    automationState.activeSlots.getOrNull(automationState.watchedSlotIndex)
+      ?: automationState.activeSlots.firstOrNull()
+
+  Box(
+    modifier = modifier.fillMaxSize(),
+    contentAlignment = Alignment.TopCenter,
+  ) {
+    LazyColumn(
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+    ) {
+      item {
+        Column {
+          Text(
+            text = "Multi-Phone Auto Runner",
+            style = MaterialTheme.typography.headlineSmall,
+          )
+          Text(
+            text =
+              "Run 5, 10, or 20 random phones simultaneously with different proxies, 1–3 min random scroll, and automatic phone rotation",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      item {
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+          shape = RoundedCornerShape(18.dp),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            if (uiState.websites.isNotEmpty()) {
+              Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                  onClick = { if (!automationState.isRunning) showWebsiteDropdown = true },
+                  enabled = !automationState.isRunning,
+                  shape = RoundedCornerShape(12.dp),
+                  modifier = Modifier.fillMaxWidth().testTag("auto_pick_website_button"),
+                ) {
+                  Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(
+                    text =
+                      if (targetName.isNotBlank()) "Website: $targetName"
+                      else "Choose Saved Website (${uiState.websites.size})",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
+                }
+                DropdownMenu(
+                  expanded = showWebsiteDropdown,
+                  onDismissRequest = { showWebsiteDropdown = false },
+                ) {
+                  uiState.websites.forEach { site ->
+                    DropdownMenuItem(
+                      text = { Text("${site.name} (${site.url})") },
+                      onClick = {
+                        selectedWebsiteId = site.id
+                        targetUrl = site.url
+                        targetName = site.name
+                        targetZoneKey = site.expectedZoneKey
+                        showWebsiteDropdown = false
+                      },
+                    )
+                  }
+                }
+              }
+            }
+
+            OutlinedTextField(
+              value = targetUrl,
+              onValueChange = {
+                targetUrl = it
+                selectedWebsiteId = null
+                targetName = ""
+              },
+              enabled = !automationState.isRunning,
+              singleLine = true,
+              label = { Text("Website URL to Open *") },
+              placeholder = { Text("https://yourwebsite.com") },
+              leadingIcon = { Icon(Icons.Filled.Language, contentDescription = null) },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth().testTag("auto_url_input"),
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Simultaneous Phones",
+                style = MaterialTheme.typography.labelLarge,
+              )
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                listOf(3, 5, 10, 20).forEach { count ->
+                  FilterChip(
+                    selected = concurrentCount == count,
+                    enabled = !automationState.isRunning,
+                    onClick = { concurrentCount = count },
+                    label = { Text("$count Phones") },
+                    modifier = Modifier.testTag("auto_count_chip_$count"),
+                  )
+                }
+              }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Random Stay Time (then auto-close & open new phone)",
+                style = MaterialTheme.typography.labelLarge,
+              )
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                listOf(
+                  Triple(60 to 180, "1–3 Min (Default)", "1_3_min"),
+                  Triple(30 to 60, "30s–60s (Quick)", "30_60_sec"),
+                  Triple(120 to 300, "2–5 Min (Deep)", "2_5_min"),
+                ).forEach { (range, label, tag) ->
+                  FilterChip(
+                    selected = durationPreset == range,
+                    enabled = !automationState.isRunning,
+                    onClick = { durationPreset = range },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("auto_duration_$tag"),
+                  )
+                }
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.TouchApp,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.secondary,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text("Random Auto-Scroll", style = MaterialTheme.typography.bodyMedium)
+                  Text(
+                    text = "Naturally scrolls up/down during each phone session",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Switch(
+                checked = autoScroll,
+                enabled = !automationState.isRunning,
+                onCheckedChange = { autoScroll = it },
+                modifier = Modifier.testTag("auto_scroll_switch"),
+              )
+            }
+
+            Surface(
+              color =
+                if (uiState.proxies.isNotEmpty()) {
+                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                  MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                },
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Dns,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(
+                    text =
+                      if (uiState.proxies.isNotEmpty()) {
+                        "${uiState.proxies.size} proxies ready • Each running phone gets a different proxy"
+                      } else {
+                        "No proxies added — running phones will use Direct IP"
+                      },
+                    style = MaterialTheme.typography.labelMedium,
+                  )
+                }
+                if (uiState.proxies.isEmpty()) {
+                  OutlinedButton(
+                    onClick = onNavigateToProxies,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  ) {
+                    Text("Add Proxies", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+
+            Button(
+              onClick = {
+                if (automationState.isRunning) {
+                  onStopAutomation()
+                } else {
+                  onStartAutomation(
+                    selectedWebsiteId,
+                    targetUrl,
+                    targetName,
+                    targetZoneKey,
+                    concurrentCount,
+                    durationPreset.first,
+                    durationPreset.second,
+                    autoScroll,
+                  )
+                }
+              },
+              enabled = automationState.isRunning || targetUrl.isNotBlank(),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor =
+                    if (automationState.isRunning) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                  contentColor =
+                    if (automationState.isRunning) MaterialTheme.colorScheme.onError
+                    else MaterialTheme.colorScheme.onPrimary,
+                ),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().testTag("automation_start_stop_button"),
+            ) {
+              Icon(
+                imageVector =
+                  if (automationState.isRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                contentDescription = null,
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text =
+                  if (automationState.isRunning) {
+                    "Stop Automation (${automationState.activeSlots.size} Running)"
+                  } else {
+                    "Start $concurrentCount Random Phones"
+                  },
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+        }
+      }
+
+      if (automationState.isRunning || automationState.completedCount > 0) {
+        item {
+          AutomationStatsRow(automationState = automationState)
+        }
+      }
+
+      if (automationState.isRunning && watchedSlot != null) {
+        item {
+          LiveWatchedPhoneCard(
+            slot = watchedSlot,
+            targetUrl = automationState.config.targetUrl,
+            expectedZoneKey = automationState.config.expectedZoneKey,
+            showLiveBrowser = showLiveBrowser,
+            scrollCommands = scrollCommands,
+            onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
+            onReportDomResult = onReportWatchedDomResult,
+          )
+        }
+      }
+
+      if (automationState.activeSlots.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Active Random Phones (${automationState.activeSlots.size})",
+              style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+              text = "Tap any phone to watch live",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+
+        items(
+          items = automationState.activeSlots,
+          key = { "${it.slotIndex}_${it.sessionId}" },
+        ) { slot ->
+          AutomationSlotCard(
+            slot = slot,
+            isWatched = slot.slotIndex == automationState.watchedSlotIndex,
+            isRunning = automationState.isRunning,
+            onWatchClick = { onWatchSlot(slot.slotIndex) },
+          )
+        }
+      }
+
+      item { Spacer(modifier = Modifier.height(72.dp)) }
+    }
+  }
+}
+
+@Composable
+private fun AutomationStatsRow(automationState: AutomationState) {
+  Surface(
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+    shape = RoundedCornerShape(14.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceAround,
+      ) {
+        StatPill("Running", "${if (automationState.isRunning) automationState.activeSlots.size else 0}")
+        StatPill("Completed", "${automationState.completedCount}")
+        StatPill("Total Opened", "${automationState.totalOpenedPhones}")
+      }
+      if (!automationState.lastCompletedSummary.isNullOrBlank()) {
+        Text(
+          text = automationState.lastCompletedSummary,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun StatPill(label: String, value: String) {
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(text = value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LiveWatchedPhoneCard(
+  slot: AutomationPhoneSlot,
+  targetUrl: String,
+  expectedZoneKey: String,
+  showLiveBrowser: Boolean,
+  scrollCommands: SharedFlow<AutomationScrollCommand>,
+  onToggleLiveBrowser: () -> Unit,
+  onReportDomResult: (Long, AdStatus, Int, String) -> Unit,
+) {
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
+  val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var isDestroyed by remember { mutableStateOf(false) }
+  var rendererCrashed by remember { mutableStateOf(false) }
+  var webViewGeneration by remember { mutableIntStateOf(0) }
+  var proxyAuthAttempts by remember { mutableIntStateOf(0) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      isDestroyed = true
+      mainHandler.removeCallbacksAndMessages(null)
+    }
+  }
+
+  LaunchedEffect(webViewRef, slot.sessionId, showLiveBrowser) {
+    val wv = webViewRef
+    if (showLiveBrowser && wv != null && !rendererCrashed && !isDestroyed) {
+      syncNetworkSet.clear()
+      proxyAuthAttempts = 0
+      wv.settings.userAgentString = slot.phone.userAgent
+      val headers = mapOf("Accept-Language" to "${slot.phone.locale},en;q=0.9")
+      ProxyManager.applyWebViewProxy(slot.proxy) {
+        mainHandler.post {
+          if (isDestroyed || webViewRef !== wv) return@post
+          wv.clearCache(false)
+          CookieManager.getInstance().removeAllCookies {
+            mainHandler.post {
+              if (!isDestroyed && webViewRef === wv) {
+                wv.loadUrl(targetUrl, headers)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  LaunchedEffect(scrollCommands, webViewRef, slot.sessionId) {
+    scrollCommands.collect { cmd ->
+      val wv = webViewRef ?: return@collect
+      if (cmd.sessionId == slot.sessionId && !isDestroyed && !rendererCrashed) {
+        runCatching {
+          wv.evaluateJavascript(
+            "window.scrollBy({ top: ${cmd.deltaY}, left: 0, behavior: 'smooth' });",
+            null,
+          )
+        }
+      }
+    }
+  }
+
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+    shape = RoundedCornerShape(18.dp),
+    modifier = Modifier.fillMaxWidth().testTag("automation_live_watch_card"),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Live Screen • Phone #${slot.slotIndex + 1}: ${slot.phone.label}",
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          val proxyText =
+            if (slot.proxy != null) {
+              val ip = slot.resolvedIp.ifBlank { slot.proxy.host }
+              "${slot.proxy.label} ($ip)"
+            } else {
+              "Direct IP"
+            }
+          Text(
+            text = "$proxyText • ${formatSec(slot.remainingSec)} left • ${slot.scrollAction}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        OutlinedButton(
+          onClick = onToggleLiveBrowser,
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Icon(
+            imageVector =
+              if (showLiveBrowser) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+            contentDescription = "Toggle live browser preview",
+            modifier = Modifier.size(15.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(if (showLiveBrowser) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
+        }
+      }
+
+      if (showLiveBrowser) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(270.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+          if (rendererCrashed) {
+            Column(
+              modifier = Modifier.fillMaxSize().padding(16.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
+              Text("WebView renderer paused — tap below to resume", style = MaterialTheme.typography.bodySmall)
+              Spacer(modifier = Modifier.height(8.dp))
+              Button(
+                onClick = {
+                  rendererCrashed = false
+                  webViewGeneration++
+                },
+              ) {
+                Text("Resume View")
+              }
+            }
+          } else {
+            key(webViewGeneration) {
+              AndroidView(
+                factory = { ctx ->
+                  isDestroyed = false
+                  WebView(ctx).apply {
+                    layoutParams =
+                      ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                      )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
+                    settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      databaseEnabled = true
+                      loadsImagesAutomatically = true
+                      useWideViewPort = true
+                      loadWithOverviewMode = true
+                      javaScriptCanOpenWindowsAutomatically = false
+                      setSupportMultipleWindows(false)
+                      mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    }
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    webViewClient =
+                      object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                          super.onPageStarted(view, url, favicon)
+                        }
+
+                        override fun shouldInterceptRequest(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                          val reqUrl = request?.url?.toString().orEmpty()
+                          if (reqUrl.isNotBlank() &&
+                            AdsterraDetector.isAdsterraUrl(reqUrl, expectedZoneKey)
+                          ) {
+                            syncNetworkSet.add(reqUrl)
+                          }
+                          return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                          super.onPageFinished(view, url)
+                          CookieManager.getInstance().flush()
+                          val activeSessionId = slot.sessionId
+                          mainHandler.postDelayed(
+                            {
+                              if (isDestroyed || rendererCrashed) return@postDelayed
+                              val js = AdsterraDetector.buildDomInspectionJs(expectedZoneKey)
+                              runCatching {
+                                view?.evaluateJavascript(js) { raw ->
+                                  val parsed = AdsterraDetector.parseDomInspectionResult(raw)
+                                  val hasRendered =
+                                    (parsed?.visibleAdIframes ?: 0) > 0 ||
+                                      (parsed?.renderedNativeCount ?: 0) > 0
+                                  val hasScripts =
+                                    (parsed?.scriptUrls?.isNotEmpty() == true) ||
+                                      syncNetworkSet.isNotEmpty()
+                                  val status =
+                                    when {
+                                      hasRendered -> AdStatus.LIVE
+                                      hasScripts -> AdStatus.PARTIAL
+                                      else -> AdStatus.NOT_FOUND
+                                    }
+                                  val hits =
+                                    (parsed?.scriptUrls?.size ?: 0) +
+                                      (parsed?.atOptionKeys?.size ?: 0) +
+                                      syncNetworkSet.size
+                                  val msg =
+                                    when (status) {
+                                      AdStatus.LIVE ->
+                                        "WebView live: ${parsed?.visibleAdIframes ?: 0} frames, ${syncNetworkSet.size} requests"
+                                      AdStatus.PARTIAL ->
+                                        "Scripts active (${syncNetworkSet.size} hits)"
+                                      else -> "No Adsterra tags detected"
+                                    }
+                                  onReportDomResult(activeSessionId, status, hits, msg)
+                                }
+                              }
+                            },
+                            2500L,
+                          )
+                        }
+
+                        override fun onReceivedError(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                          error: WebResourceError?,
+                        ) {
+                          super.onReceivedError(view, request, error)
+                        }
+
+                        override fun onReceivedHttpAuthRequest(
+                          view: WebView?,
+                          handler: HttpAuthHandler?,
+                          host: String?,
+                          realm: String?,
+                        ) {
+                          val proxy = slot.proxy
+                          if (proxy != null && proxy.username.isNotBlank() && proxyAuthAttempts < 2) {
+                            proxyAuthAttempts++
+                            handler?.proceed(proxy.username, proxy.password)
+                          } else {
+                            handler?.cancel()
+                          }
+                        }
+
+                        override fun onRenderProcessGone(
+                          view: WebView?,
+                          detail: RenderProcessGoneDetail?,
+                        ): Boolean {
+                          mainHandler.removeCallbacksAndMessages(null)
+                          webViewRef = null
+                          (view?.parent as? ViewGroup)?.removeView(view)
+                          mainHandler.post { runCatching { view?.destroy() } }
+                          rendererCrashed = true
+                          return true
+                        }
+                      }
+
+                    webChromeClient = WebChromeClient()
+                    webViewRef = this
+                  }
+                },
+                onRelease = { view ->
+                  mainHandler.removeCallbacksAndMessages(null)
+                  if (webViewRef === view) webViewRef = null
+                  (view.parent as? ViewGroup)?.removeView(view)
+                  runCatching {
+                    view.stopLoading()
+                    view.webChromeClient = null
+                    view.destroy()
+                  }
+                },
+                modifier = Modifier.fillMaxSize().testTag("automation_live_webview"),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AutomationSlotCard(
+  slot: AutomationPhoneSlot,
+  isWatched: Boolean,
+  isRunning: Boolean,
+  onWatchClick: () -> Unit,
+) {
+  val progress =
+    if (slot.totalDurationSec > 0) {
+      ((slot.totalDurationSec - slot.remainingSec).toFloat() / slot.totalDurationSec.toFloat())
+        .coerceIn(0f, 1f)
+    } else {
+      0f
+    }
+
+  Card(
+    colors =
+      CardDefaults.cardColors(
+        containerColor =
+          if (isWatched) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+          else MaterialTheme.colorScheme.surface
+      ),
+    border =
+      BorderStroke(
+        if (isWatched) 1.5.dp else 1.dp,
+        if (isWatched) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+      ),
+    shape = RoundedCornerShape(16.dp),
+    modifier =
+      Modifier.fillMaxWidth()
+        .testTag("automation_slot_${slot.slotIndex}")
+        .clickable(enabled = isRunning, onClick = onWatchClick),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Surface(
+            color =
+              if (isWatched) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.secondaryContainer,
+            contentColor =
+              if (isWatched) MaterialTheme.colorScheme.onPrimary
+              else MaterialTheme.colorScheme.onSecondaryContainer,
+            shape = CircleShape,
+            modifier = Modifier.size(32.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Text(
+                text = "${slot.slotIndex + 1}",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+          Spacer(modifier = Modifier.width(10.dp))
+          Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Filled.PhoneAndroid,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.secondary,
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = slot.phone.label,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Text(
+              text =
+                "${slot.phone.osVersion} • ${slot.phone.viewportWidth}×${slot.phone.viewportHeight} • ${slot.phone.locale}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        AdStatusBadge(status = slot.adStatus)
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector =
+              when {
+                slot.proxy == null -> Icons.Filled.Public
+                slot.proxy.mode == ProxyMode.ROTATING.name -> Icons.Filled.Autorenew
+                else -> Icons.Filled.Lock
+              },
+            contentDescription = "Slot proxy",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(5.dp))
+          val proxyLine =
+            if (slot.proxy != null) {
+              val ipPart =
+                if (slot.resolvedIp.isNotBlank()) {
+                  val c = if (slot.resolvedCountry.isNotBlank()) " (${slot.resolvedCountry})" else ""
+                  " • ${slot.resolvedIp}$c"
+                } else {
+                  " • ${slot.proxy.host}:${slot.proxy.port}"
+                }
+              "${slot.proxy.label}$ipPart"
+            } else {
+              "Direct Network (No Proxy)"
+            }
+          Text(
+            text = proxyLine,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = "${formatSec(slot.remainingSec)} / ${formatSec(slot.totalDurationSec)}",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold,
+        )
+      }
+
+      LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "${slot.scrollAction} • ${slot.statusMessage}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        if (isWatched) {
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "Watching Live",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun formatSec(totalSec: Int): String {
+  val s = totalSec.coerceAtLeast(0)
+  val m = s / 60
+  val rem = s % 60
+  return "%02d:%02d".format(m, rem)
+}

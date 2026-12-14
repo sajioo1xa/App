@@ -3,31 +3,54 @@ package com.example.data.repository
 import com.example.data.detector.AdScanResult
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.PhonePresets
+import com.example.data.detector.ProxyManager
+import com.example.data.detector.ProxyTestResult
 import com.example.data.local.PhoneProfileDao
 import com.example.data.local.PhoneProfileEntity
+import com.example.data.local.ProxyDao
+import com.example.data.local.ProxyEntity
 import com.example.data.local.ScanLogDao
 import com.example.data.local.ScanLogEntity
 import com.example.data.local.WebsiteDao
 import com.example.data.local.WebsiteEntity
 import com.example.data.model.AdStatus
+import com.example.data.model.ProxyMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
 class InspectorRepository(
   private val websiteDao: WebsiteDao,
   private val phoneProfileDao: PhoneProfileDao,
+  private val proxyDao: ProxyDao,
   private val scanLogDao: ScanLogDao,
 ) {
   val websites: Flow<List<WebsiteEntity>> = websiteDao.observeAll()
   val phoneProfiles: Flow<List<PhoneProfileEntity>> = phoneProfileDao.observeAll()
   val activePhone: Flow<PhoneProfileEntity?> = phoneProfileDao.observeActive()
+  val proxies: Flow<List<ProxyEntity>> = proxyDao.observeAll()
+  val activeProxy: Flow<ProxyEntity?> = proxyDao.observeActive()
   val scanLogs: Flow<List<ScanLogEntity>> = scanLogDao.observeAll()
 
-  suspend fun ensureDefaultPhones() {
-    if (phoneProfileDao.count() == 0) {
-      phoneProfileDao.insertAll(PhonePresets.defaultProfiles())
-    } else if (phoneProfileDao.getActive() == null) {
-      val fallback = PhonePresets.defaultProfiles().first()
-      phoneProfileDao.insert(fallback.copy(isActive = true))
+  suspend fun ensureDefaultPhones(seedTenThousand: Boolean = true) {
+    withContext(Dispatchers.IO) {
+      val initialCount = phoneProfileDao.count()
+      if (initialCount == 0) {
+        phoneProfileDao.insertAll(PhonePresets.defaultProfiles())
+      } else if (phoneProfileDao.getActive() == null) {
+        val fallback = PhonePresets.defaultProfiles().first()
+        phoneProfileDao.insert(fallback.copy(isActive = true))
+      }
+
+      if (seedTenThousand) {
+        val currentCount = phoneProfileDao.count()
+        val remaining = (10_000 - currentCount).coerceAtLeast(0)
+        if (remaining > 0) {
+          val mixedBatch =
+            PhonePresets.generateBatchProfiles(count = remaining, startingNumber = currentCount)
+          phoneProfileDao.insertAllChunked(mixedBatch)
+        }
+      }
     }
   }
 
@@ -53,8 +76,6 @@ class InspectorRepository(
     return entity.copy(id = id)
   }
 
-  suspend fun getWebsiteById(id: Long): WebsiteEntity? = websiteDao.getById(id)
-
   suspend fun deleteWebsite(id: Long) = websiteDao.deleteById(id)
 
   suspend fun addCustomPhone(
@@ -67,6 +88,7 @@ class InspectorRepository(
     viewportHeight: Int,
     locale: String,
     cleanSession: Boolean,
+    assignedProxyId: Long? = null,
     activateImmediately: Boolean,
   ) {
     val ua =
@@ -86,6 +108,7 @@ class InspectorRepository(
         cleanSession = cleanSession,
         isActive = false,
         isPreset = false,
+        assignedProxyId = assignedProxyId,
       )
     val id = phoneProfileDao.insert(entity)
     if (activateImmediately) {
@@ -94,13 +117,19 @@ class InspectorRepository(
   }
 
   suspend fun generateBatchPhones(count: Int) {
-    val existing = phoneProfileDao.count()
-    val batch = PhonePresets.generateBatchProfiles(count = count, startingNumber = existing)
-    phoneProfileDao.insertAll(batch)
+    withContext(Dispatchers.IO) {
+      val existing = phoneProfileDao.count()
+      val batch = PhonePresets.generateBatchProfiles(count = count, startingNumber = existing)
+      phoneProfileDao.insertAllChunked(batch)
+    }
   }
 
   suspend fun setActivePhone(id: Long) {
     phoneProfileDao.setActive(id)
+  }
+
+  suspend fun assignProxyToPhone(phoneId: Long, proxyId: Long?) {
+    phoneProfileDao.assignProxyToPhone(phoneId, proxyId)
   }
 
   suspend fun togglePhoneCleanSession(profile: PhoneProfileEntity) {
@@ -110,18 +139,96 @@ class InspectorRepository(
   suspend fun deletePhone(profile: PhoneProfileEntity) {
     phoneProfileDao.deleteById(profile.id)
     if (profile.isActive) {
-      // Re-activate first remaining phone or seed defaults
       ensureDefaultPhones()
     }
   }
 
-  suspend fun runQuickScan(website: WebsiteEntity, phone: PhoneProfileEntity): AdScanResult {
+  suspend fun addProxy(
+    label: String,
+    mode: ProxyMode,
+    protocol: String,
+    host: String,
+    port: Int,
+    username: String,
+    password: String,
+    stickyDuration: String,
+    stickySessionId: String,
+    activateImmediately: Boolean,
+  ): ProxyEntity {
+    val cleanHost = host.trim()
+    val cleanLabel = label.trim().ifEmpty { "${mode.label}: $cleanHost:$port" }
+    val entity =
+      ProxyEntity(
+        label = cleanLabel,
+        mode = mode.name,
+        protocol = protocol,
+        host = cleanHost,
+        port = port,
+        username = username.trim(),
+        password = password.trim(),
+        stickyDuration = stickyDuration.ifBlank { "10 min" },
+        stickySessionId = stickySessionId.trim(),
+        isActive = false,
+      )
+    val id = proxyDao.insert(entity)
+    if (activateImmediately) {
+      proxyDao.setActive(id)
+    }
+    return entity.copy(id = id)
+  }
+
+  suspend fun setActiveProxy(id: Long?): ProxyEntity? {
+    return if (id == null) {
+      proxyDao.clearActive()
+      null
+    } else {
+      proxyDao.setActive(id)
+      proxyDao.getById(id)
+    }
+  }
+
+  suspend fun rotateToNextRotatingProxy(): ProxyEntity? {
+    val rotating = proxyDao.getByMode(ProxyMode.ROTATING.name)
+    if (rotating.isEmpty()) return null
+    val activeIdx = rotating.indexOfFirst { it.isActive }
+    val next =
+      if (activeIdx == -1) rotating.first() else rotating[(activeIdx + 1) % rotating.size]
+    proxyDao.setActive(next.id)
+    return next.copy(isActive = true)
+  }
+
+  suspend fun testProxy(proxy: ProxyEntity): ProxyTestResult {
+    val result = ProxyManager.testProxyConnection(proxy)
+    val now = System.currentTimeMillis()
+    proxyDao.update(
+      proxy.copy(
+        lastVerifiedIp = if (result.success) result.ip else "",
+        lastCountry = if (result.success) result.country else "",
+        lastLatencyMs = result.latencyMs,
+        lastTestError = if (result.success) "" else result.error,
+        lastTestedAt = now,
+      )
+    )
+    return result
+  }
+
+  suspend fun deleteProxy(proxy: ProxyEntity) {
+    phoneProfileDao.clearAssignedProxy(proxy.id)
+    proxyDao.deleteById(proxy.id)
+  }
+
+  suspend fun runQuickScan(
+    website: WebsiteEntity,
+    phone: PhoneProfileEntity,
+    proxy: ProxyEntity?,
+  ): AdScanResult {
     val result =
       AdsterraDetector.quickScanWebsite(
         rawUrl = website.url,
         userAgent = phone.userAgent,
         locale = phone.locale,
         expectedZoneKey = website.expectedZoneKey,
+        proxy = proxy,
       )
 
     val detectedCount =
@@ -139,6 +246,10 @@ class InspectorRepository(
       )
     }
 
+    val proxyLabel =
+      if (proxy == null) "Direct"
+      else "${ProxyMode.fromName(proxy.mode).label} • ${proxy.label}"
+
     scanLogDao.insert(
       ScanLogEntity(
         websiteId = website.id.takeIf { it > 0 },
@@ -152,6 +263,7 @@ class InspectorRepository(
         detectedCount = detectedCount,
         detectedDetails = result.details,
         checkedAt = now,
+        proxyLabel = proxyLabel,
       )
     )
     return result
@@ -161,6 +273,7 @@ class InspectorRepository(
     websiteId: Long?,
     url: String,
     phone: PhoneProfileEntity,
+    proxy: ProxyEntity?,
     status: AdStatus,
     loadTimeMs: Long,
     detectedCount: Int,
@@ -181,6 +294,10 @@ class InspectorRepository(
       }
     }
 
+    val proxyLabel =
+      if (proxy == null) "Direct"
+      else "${ProxyMode.fromName(proxy.mode).label} • ${proxy.label}"
+
     scanLogDao.insert(
       ScanLogEntity(
         websiteId = websiteId?.takeIf { it > 0 },
@@ -194,6 +311,7 @@ class InspectorRepository(
         detectedCount = detectedCount,
         detectedDetails = details,
         checkedAt = now,
+        proxyLabel = proxyLabel,
       )
     )
   }

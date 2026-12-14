@@ -116,6 +116,7 @@ object AdsterraDetector {
     userAgent: String,
     locale: String,
     expectedZoneKey: String = "",
+    proxy: com.example.data.local.ProxyEntity? = null,
   ): AdScanResult =
     withContext(Dispatchers.IO) {
       val url = normalizeUrl(rawUrl)
@@ -135,6 +136,7 @@ object AdsterraDetector {
 
       val startNs = System.nanoTime()
       try {
+        val activeClient = if (proxy == null) client else ProxyManager.buildOkHttpClient(proxy)
         val request =
           Request.Builder()
             .url(url)
@@ -147,7 +149,7 @@ object AdsterraDetector {
             .get()
             .build()
 
-        client.newCall(request).execute().use { response ->
+        activeClient.newCall(request).execute().use { response ->
           val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
           val code = response.code
           val html = response.body?.string().orEmpty()

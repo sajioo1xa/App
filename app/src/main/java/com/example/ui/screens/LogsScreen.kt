@@ -205,7 +205,7 @@ fun LogsScreen(
         }
         Text(text = log.websiteUrl, style = MaterialTheme.typography.titleMedium)
         Text(
-          text = "Phone: ${log.phoneLabel} • ${formatTimestamp(log.checkedAt)}",
+          text = "Phone: ${log.phoneLabel} • Proxy: ${log.proxyLabel} • ${formatTimestamp(log.checkedAt)}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -273,7 +273,7 @@ private fun ScanLogCard(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          text = "Phone: ${log.phoneLabel}",
+          text = "${log.phoneLabel} • ${log.proxyLabel}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.secondary,
           maxLines = 1,

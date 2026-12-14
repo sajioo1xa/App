@@ -5,8 +5,9 @@ import kotlin.random.Random
 
 object PhonePresets {
 
-  fun defaultProfiles(): List<PhoneProfileEntity> =
-    listOf(
+  fun defaultProfiles(): List<PhoneProfileEntity> {
+    val baseTime = System.currentTimeMillis()
+    return listOf(
       PhoneProfileEntity(
         label = "Samsung Galaxy S24 Ultra",
         brand = "Samsung",
@@ -20,6 +21,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = true,
         isPreset = true,
+        createdAt = baseTime,
       ),
       PhoneProfileEntity(
         label = "Google Pixel 9 Pro",
@@ -34,6 +36,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 1L,
       ),
       PhoneProfileEntity(
         label = "iPhone 16 Pro (Safari)",
@@ -48,6 +51,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 2L,
       ),
       PhoneProfileEntity(
         label = "Xiaomi 14 (Chrome)",
@@ -62,6 +66,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 3L,
       ),
       PhoneProfileEntity(
         label = "Oppo Reno 12",
@@ -76,6 +81,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 4L,
       ),
       PhoneProfileEntity(
         label = "Vivo V30 Pro",
@@ -90,6 +96,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 5L,
       ),
       PhoneProfileEntity(
         label = "OnePlus 12",
@@ -104,6 +111,7 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 6L,
       ),
       PhoneProfileEntity(
         label = "Tecno Spark 20 (Compact)",
@@ -118,14 +126,23 @@ object PhonePresets {
         cleanSession = true,
         isActive = false,
         isPreset = true,
+        createdAt = baseTime - 7L,
       ),
     )
+  }
 
-  fun buildUserAgent(brand: String, model: String, osVersion: String): String {
+  fun buildUserAgent(
+    brand: String,
+    model: String,
+    osVersion: String,
+    seed: Int = -1,
+  ): String {
     val cleanOs = osVersion.trim()
     val cleanModel = model.trim().ifEmpty { "SM-A546B" }
-    val chromeMajor = Random.nextInt(126, 134)
-    val chromePatch = Random.nextInt(50, 210)
+    val chromeMajor =
+      if (seed >= 0) 125 + (seed % 10) else Random.nextInt(125, 135)
+    val chromePatch =
+      if (seed >= 0) 40 + ((seed * 17) % 180) else Random.nextInt(40, 220)
     return if (cleanOs.startsWith("iOS", ignoreCase = true) ||
       brand.equals("Apple", ignoreCase = true)
     ) {
@@ -141,48 +158,99 @@ object PhonePresets {
 
   private val deviceTemplates =
     listOf(
+      // Samsung
       Triple("Samsung", "SM-A556E", 384 to 854),
       Triple("Samsung", "SM-S918B", 412 to 915),
+      Triple("Samsung", "SM-A356B", 360 to 800),
+      Triple("Samsung", "SM-A155F", 360 to 780),
+      Triple("Samsung", "SM-S921B", 384 to 854),
+      // Apple
+      Triple("Apple", "iPhone 16", 393 to 852),
+      Triple("Apple", "iPhone 15 Pro Max", 430 to 932),
+      Triple("Apple", "iPhone 14", 390 to 844),
+      Triple("Apple", "iPhone 13", 390 to 844),
+      Triple("Apple", "iPhone SE", 375 to 667),
+      // Xiaomi / Redmi / Poco
       Triple("Xiaomi", "23049PCD8G", 393 to 873),
+      Triple("Xiaomi", "24030PN60G", 412 to 915),
       Triple("Redmi", "2312DRA50G", 393 to 851),
-      Triple("Realme", "RMX3840", 360 to 800),
-      Triple("Infinix", "X6833B", 360 to 800),
-      Triple("Vivo", "V2322", 384 to 854),
-      Triple("Oppo", "CPH2591", 360 to 800),
+      Triple("Redmi", "23117RA68G", 360 to 800),
+      Triple("Poco", "2311DRK48G", 393 to 873),
+      Triple("Poco", "24069PC21G", 412 to 915),
+      // Google
+      Triple("Google", "Pixel 9", 412 to 915),
       Triple("Google", "Pixel 8a", 412 to 915),
-      Triple("Motorola", "moto g84 5G", 393 to 873),
-      Triple("Apple", "iPhone 15", 393 to 852),
-      Triple("Apple", "iPhone 14 Pro", 393 to 852),
+      Triple("Google", "Pixel 7 Pro", 412 to 892),
+      // Oppo / Vivo / Realme / OnePlus
+      Triple("Oppo", "CPH2591", 360 to 800),
+      Triple("Oppo", "CPH2607", 384 to 854),
+      Triple("Vivo", "V2322", 384 to 854),
+      Triple("Vivo", "V2337", 393 to 873),
+      Triple("Realme", "RMX3840", 360 to 800),
+      Triple("Realme", "RMX3890", 393 to 873),
       Triple("OnePlus", "NE2215", 412 to 915),
+      Triple("OnePlus", "CPH2611", 412 to 919),
+      // Tecno / Infinix / Itel
+      Triple("Tecno", "CL6", 360 to 800),
+      Triple("Tecno", "BG7", 360 to 780),
+      Triple("Infinix", "X6833B", 360 to 800),
+      Triple("Infinix", "X6851", 384 to 854),
+      Triple("Itel", "A665L", 360 to 780),
+      // Huawei / Honor
+      Triple("Huawei", "ALN-LX9", 393 to 873),
+      Triple("Huawei", "FOA-LX9", 360 to 800),
+      Triple("Honor", "BVL-N49", 412 to 915),
+      Triple("Honor", "ALI-NX1", 393 to 873),
+      // Motorola / Nokia / Sony / Asus / Nothing / ZTE / Lenovo
+      Triple("Motorola", "moto g84 5G", 393 to 873),
+      Triple("Motorola", "XT2403-2", 412 to 915),
+      Triple("Nokia", "TA-1582", 360 to 800),
+      Triple("Sony", "XQ-DQ72", 384 to 854),
+      Triple("Asus", "AI2401", 412 to 915),
       Triple("Nothing", "A065", 412 to 915),
+      Triple("Nothing", "A142", 393 to 873),
+      Triple("ZTE", "Z2350", 384 to 854),
+      Triple("Lenovo", "TB350FU", 412 to 915),
     )
 
-  private val locales = listOf("en-US", "en-GB", "en-PK", "en-IN", "en-CA", "en-AU")
-  private val androidVersions = listOf("Android 12", "Android 13", "Android 14", "Android 15")
+  private val locales =
+    listOf("en-US", "en-GB", "en-PK", "en-IN", "en-CA", "en-AU", "de-DE", "fr-FR", "es-ES", "pt-BR", "id-ID", "ar-AE")
+  private val androidVersions =
+    listOf("Android 11", "Android 12", "Android 13", "Android 14", "Android 15")
+  private val iosVersions =
+    listOf("iOS 16.7", "iOS 17.5", "iOS 17.6", "iOS 18.0", "iOS 18.2")
 
   fun generateBatchProfiles(count: Int, startingNumber: Int): List<PhoneProfileEntity> {
+    if (count <= 0) return emptyList()
+    val baseTime = System.currentTimeMillis() - 10_000L
+    val templateSize = deviceTemplates.size
+    val localeSize = locales.size
+    val androidSize = androidVersions.size
+    val iosSize = iosVersions.size
+
     return List(count) { idx ->
       val num = startingNumber + idx + 1
-      val (brand, model, dims) = deviceTemplates[(startingNumber + idx) % deviceTemplates.size]
+      val (brand, model, dims) = deviceTemplates[(startingNumber + idx) % templateSize]
       val os =
         if (brand == "Apple") {
-          listOf("iOS 17.5", "iOS 18.0", "iOS 18.2").random()
+          iosVersions[(startingNumber + idx) % iosSize]
         } else {
-          androidVersions.random()
+          androidVersions[(startingNumber + idx) % androidSize]
         }
-      val locale = locales.random()
+      val locale = locales[(startingNumber + idx * 3) % localeSize]
       PhoneProfileEntity(
         label = "$brand $model #$num",
         brand = brand,
         model = model,
         osVersion = os,
-        userAgent = buildUserAgent(brand, model, os),
+        userAgent = buildUserAgent(brand, model, os, seed = num),
         viewportWidth = dims.first,
         viewportHeight = dims.second,
         locale = locale,
         cleanSession = true,
         isActive = false,
         isPreset = false,
+        createdAt = baseTime - idx.toLong(),
       )
     }
   }

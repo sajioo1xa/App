@@ -1,0 +1,223 @@
+package com.example.data.detector
+
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import com.example.data.local.PhoneProfileEntity
+import com.example.data.local.ProxyEntity
+import com.example.data.model.ProxyProtocol
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+
+data class ParsedProxy(
+  val protocol: ProxyProtocol,
+  val host: String,
+  val port: Int,
+  val username: String,
+  val password: String,
+)
+
+data class ProxyTestResult(
+  val success: Boolean,
+  val ip: String = "",
+  val country: String = "",
+  val latencyMs: Long = 0L,
+  val error: String = "",
+)
+
+object ProxyManager {
+
+  private val directExecutor = Executor { runnable -> runnable.run() }
+
+  fun parseProxyString(raw: String): ParsedProxy? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+
+    var protocol = ProxyProtocol.HTTP
+    var working = trimmed
+
+    when {
+      working.startsWith("https://", ignoreCase = true) -> {
+        protocol = ProxyProtocol.HTTPS
+        working = working.substring(8)
+      }
+      working.startsWith("http://", ignoreCase = true) -> {
+        protocol = ProxyProtocol.HTTP
+        working = working.substring(7)
+      }
+      working.startsWith("socks5://", ignoreCase = true) -> {
+        protocol = ProxyProtocol.SOCKS5
+        working = working.substring(9)
+      }
+      working.startsWith("socks://", ignoreCase = true) -> {
+        protocol = ProxyProtocol.SOCKS5
+        working = working.substring(8)
+      }
+    }
+
+    working = working.substringBefore("/").trim()
+
+    // Format: user:pass@host:port
+    if (working.contains("@")) {
+      val authPart = working.substringBeforeLast("@")
+      val hostPart = working.substringAfterLast("@")
+      val host = hostPart.substringBefore(":").trim()
+      val port = hostPart.substringAfter(":", "").toIntOrNull() ?: return null
+      if (host.isBlank() || port !in 1..65535) return null
+      val user = authPart.substringBefore(":").trim()
+      val pass = authPart.substringAfter(":", "").trim()
+      return ParsedProxy(protocol, host, port, user, pass)
+    }
+
+    // Format: host:port or host:port:user:pass
+    val parts = working.split(":")
+    if (parts.size == 2) {
+      val host = parts[0].trim()
+      val port = parts[1].trim().toIntOrNull() ?: return null
+      if (host.isBlank() || port !in 1..65535) return null
+      return ParsedProxy(protocol, host, port, "", "")
+    }
+    if (parts.size >= 4) {
+      val host = parts[0].trim()
+      val port = parts[1].trim().toIntOrNull() ?: return null
+      val user = parts[2].trim()
+      val pass = parts.drop(3).joinToString(":").trim()
+      if (host.isBlank() || port !in 1..65535) return null
+      return ParsedProxy(protocol, host, port, user, pass)
+    }
+    return null
+  }
+
+  fun buildOkHttpClient(proxy: ProxyEntity?): OkHttpClient {
+    val builder =
+      OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+
+    if (proxy != null && proxy.host.isNotBlank() && proxy.port in 1..65535) {
+      val proto = ProxyProtocol.fromName(proxy.protocol)
+      val javaProxyType =
+        if (proto == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP
+      builder.proxy(Proxy(javaProxyType, InetSocketAddress(proxy.host.trim(), proxy.port)))
+
+      if (proxy.username.isNotBlank()) {
+        builder.proxyAuthenticator { _, response ->
+          if (response.request.header("Proxy-Authorization") != null) {
+            null
+          } else {
+            val credential = Credentials.basic(proxy.username, proxy.password)
+            response.request.newBuilder().header("Proxy-Authorization", credential).build()
+          }
+        }
+      }
+    }
+    return builder.build()
+  }
+
+  fun resolveEffectiveProxy(
+    phone: PhoneProfileEntity?,
+    globalActiveProxy: ProxyEntity?,
+    allProxies: List<ProxyEntity>,
+  ): ProxyEntity? {
+    val assignedId = phone?.assignedProxyId
+    if (assignedId != null) {
+      val dedicated = allProxies.firstOrNull { it.id == assignedId }
+      if (dedicated != null) return dedicated
+    }
+    return globalActiveProxy
+  }
+
+  suspend fun testProxyConnection(proxy: ProxyEntity?): ProxyTestResult =
+    withContext(Dispatchers.IO) {
+      val client = buildOkHttpClient(proxy)
+      val startNs = System.nanoTime()
+      try {
+        val request =
+          Request.Builder()
+            .url("https://ipwho.is/")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(request).execute().use { response ->
+          val latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+          val body = response.body?.string().orEmpty()
+          if (response.isSuccessful && body.isNotBlank()) {
+            val json = JSONObject(body)
+            val ip = json.optString("ip", "")
+            val country = json.optString("country", "")
+            if (ip.isNotBlank()) {
+              return@withContext ProxyTestResult(
+                success = true,
+                ip = ip,
+                country = country,
+                latencyMs = latency,
+              )
+            }
+          }
+          // Fallback to api.ipify.org if ipwho.is rate-limited
+          val fallbackReq =
+            Request.Builder().url("https://api.ipify.org?format=json").get().build()
+          client.newCall(fallbackReq).execute().use { fbResp ->
+            val fbLatency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            val fbBody = fbResp.body?.string().orEmpty()
+            if (fbResp.isSuccessful && fbBody.isNotBlank()) {
+              val ip = JSONObject(fbBody).optString("ip", "")
+              if (ip.isNotBlank()) {
+                return@withContext ProxyTestResult(
+                  success = true,
+                  ip = ip,
+                  country = "",
+                  latencyMs = fbLatency,
+                )
+              }
+            }
+            ProxyTestResult(
+              success = false,
+              latencyMs = fbLatency,
+              error = "HTTP ${fbResp.code} from proxy check",
+            )
+          }
+        }
+      } catch (e: Exception) {
+        val latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+        ProxyTestResult(
+          success = false,
+          latencyMs = latency,
+          error = e.message ?: e::class.java.simpleName,
+        )
+      }
+    }
+
+  fun isWebViewProxySupported(): Boolean =
+    WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+
+  fun applyWebViewProxy(proxy: ProxyEntity?, onComplete: () -> Unit) {
+    if (!isWebViewProxySupported()) {
+      onComplete()
+      return
+    }
+    try {
+      val controller = ProxyController.getInstance()
+      if (proxy == null || proxy.host.isBlank() || proxy.port !in 1..65535) {
+        controller.clearProxyOverride(directExecutor, Runnable { onComplete() })
+      } else {
+        val scheme = ProxyProtocol.fromName(proxy.protocol).scheme
+        val rule = "$scheme://${proxy.host.trim()}:${proxy.port}"
+        val config = ProxyConfig.Builder().addProxyRule(rule).build()
+        controller.setProxyOverride(config, directExecutor, Runnable { onComplete() })
+      }
+    } catch (_: Throwable) {
+      onComplete()
+    }
+  }
+}

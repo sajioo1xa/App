@@ -2,6 +2,8 @@
     <string name="app_name">AdPulse</string>
     <string name="nav_websites">Websites</string>
     <string name="nav_phones">Phones</string>
+    <string name="nav_automation">Auto</string>
+    <string name="nav_proxies">Proxies</string>
     <string name="nav_logs">Logs</string>
     <string name="hero_title">Adsterra Live Monitor</string>
     <string name="hero_subtitle">Verify live ad tags across unlimited mobile profiles</string>

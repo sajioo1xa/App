@@ -28,7 +28,7 @@ interface WebsiteDao {
 
 @Dao
 interface PhoneProfileDao {
-  @Query("SELECT * FROM phone_profiles ORDER BY isActive DESC, createdAt DESC")
+  @Query("SELECT * FROM phone_profiles ORDER BY isActive DESC, createdAt DESC, id ASC")
   fun observeAll(): Flow<List<PhoneProfileEntity>>
 
   @Query("SELECT * FROM phone_profiles WHERE isActive = 1 LIMIT 1")
@@ -46,6 +46,13 @@ interface PhoneProfileDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAll(profiles: List<PhoneProfileEntity>)
 
+  @Transaction
+  suspend fun insertAllChunked(profiles: List<PhoneProfileEntity>, chunkSize: Int = 500) {
+    profiles.chunked(chunkSize).forEach { chunk ->
+      insertAll(chunk)
+    }
+  }
+
   @Update
   suspend fun update(profile: PhoneProfileEntity)
 
@@ -61,7 +68,52 @@ interface PhoneProfileDao {
     markActive(id)
   }
 
+  @Query("UPDATE phone_profiles SET assignedProxyId = :proxyId WHERE id = :phoneId")
+  suspend fun assignProxyToPhone(phoneId: Long, proxyId: Long?)
+
+  @Query("UPDATE phone_profiles SET assignedProxyId = NULL WHERE assignedProxyId = :proxyId")
+  suspend fun clearAssignedProxy(proxyId: Long)
+
   @Query("DELETE FROM phone_profiles WHERE id = :id")
+  suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface ProxyDao {
+  @Query("SELECT * FROM proxies ORDER BY isActive DESC, createdAt DESC")
+  fun observeAll(): Flow<List<ProxyEntity>>
+
+  @Query("SELECT * FROM proxies WHERE isActive = 1 LIMIT 1")
+  fun observeActive(): Flow<ProxyEntity?>
+
+  @Query("SELECT * FROM proxies WHERE isActive = 1 LIMIT 1")
+  suspend fun getActive(): ProxyEntity?
+
+  @Query("SELECT * FROM proxies WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): ProxyEntity?
+
+  @Query("SELECT * FROM proxies WHERE mode = :mode ORDER BY createdAt ASC")
+  suspend fun getByMode(mode: String): List<ProxyEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(proxy: ProxyEntity): Long
+
+  @Update
+  suspend fun update(proxy: ProxyEntity)
+
+  @Query("UPDATE proxies SET isActive = 0")
+  suspend fun clearActive()
+
+  @Query("UPDATE proxies SET isActive = 1 WHERE id = :id")
+  suspend fun markActive(id: Long)
+
+  @Transaction
+  suspend fun setActive(id: Long) {
+    clearActive()
+    markActive(id)
+  }
+
+  @Query("DELETE FROM proxies WHERE id = :id")
   suspend fun deleteById(id: Long)
 }
 

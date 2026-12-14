@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
@@ -38,7 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.PhoneProfileEntity
+import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
+import com.example.data.model.ProxyMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -98,6 +103,7 @@ fun AdStatusBadge(
 @Composable
 fun ActivePhoneStrip(
   activePhone: PhoneProfileEntity?,
+  effectiveProxy: ProxyEntity? = null,
   totalPhones: Int,
   onSwitchClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -130,7 +136,7 @@ fun ActivePhoneStrip(
         )
       }
       Spacer(modifier = Modifier.width(12.dp))
-      Column(modifier = Modifier.weight(1f)) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
           text = activePhone?.label ?: "Loading phone profile...",
           style = MaterialTheme.typography.titleSmall,
@@ -148,6 +154,30 @@ fun ActivePhoneStrip(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val networkLabel =
+          if (effectiveProxy != null) {
+            val ipText =
+              if (effectiveProxy.lastVerifiedIp.isNotBlank()) {
+                val loc =
+                  if (effectiveProxy.lastCountry.isNotBlank()) " (${effectiveProxy.lastCountry})"
+                  else ""
+                " • ${effectiveProxy.lastVerifiedIp}$loc"
+              } else {
+                " • ${effectiveProxy.host}:${effectiveProxy.port}"
+              }
+            "Proxy Live: ${effectiveProxy.label}$ipText"
+          } else {
+            "Network: Direct (No Proxy)"
+          }
+        Text(
+          text = networkLabel,
+          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+          color =
+            if (effectiveProxy != null) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
       Spacer(modifier = Modifier.width(8.dp))
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -159,6 +189,107 @@ fun ActivePhoneStrip(
         Icon(
           imageVector = Icons.Filled.SwapHoriz,
           contentDescription = "Switch active phone",
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun ActiveProxyStrip(
+  activeProxy: ProxyEntity?,
+  totalProxies: Int,
+  autoRotatePool: Boolean,
+  onSwitchClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isDirect = activeProxy == null
+  val isRotating = activeProxy?.mode == ProxyMode.ROTATING.name
+  Surface(
+    color =
+      if (isDirect) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+      else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+    contentColor =
+      if (isDirect) MaterialTheme.colorScheme.onSurfaceVariant
+      else MaterialTheme.colorScheme.onPrimaryContainer,
+    shape = RoundedCornerShape(14.dp),
+    border =
+      BorderStroke(
+        1.dp,
+        if (isDirect) MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+      ),
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .testTag("active_proxy_strip")
+        .clickable(onClick = onSwitchClick),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+      Surface(
+        color =
+          if (isDirect) MaterialTheme.colorScheme.surface
+          else MaterialTheme.colorScheme.primary,
+        contentColor =
+          if (isDirect) MaterialTheme.colorScheme.onSurface
+          else MaterialTheme.colorScheme.onPrimary,
+        shape = CircleShape,
+        modifier = Modifier.size(34.dp),
+      ) {
+        Icon(
+          imageVector =
+            when {
+              isDirect -> Icons.Filled.Public
+              isRotating -> Icons.Filled.Autorenew
+              else -> Icons.Filled.Lock
+            },
+          contentDescription = "Active proxy mode",
+          modifier = Modifier.padding(7.dp),
+        )
+      }
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text =
+            if (isDirect) {
+              "Proxy: Direct Connection"
+            } else {
+              "${ProxyMode.fromName(activeProxy!!.mode).label}: ${activeProxy.label}"
+            },
+          style = MaterialTheme.typography.titleSmall,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text =
+            if (isDirect) {
+              "$totalProxies saved proxies • Tap to add Rotating or Sticky proxy"
+            } else {
+              val ipPart =
+                if (activeProxy!!.lastVerifiedIp.isNotBlank()) " • IP ${activeProxy.lastVerifiedIp}"
+                else ""
+              val rotPart = if (autoRotatePool && isRotating) " • Auto-Rotate ON" else ""
+              "Live on phones • ${activeProxy.protocol} ${activeProxy.host}:${activeProxy.port}$ipPart$rotPart"
+            },
+          style = MaterialTheme.typography.labelSmall,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Spacer(modifier = Modifier.width(8.dp))
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = if (isDirect) "Setup" else "Change",
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+          imageVector = Icons.Filled.SwapHoriz,
+          contentDescription = "Configure proxy",
           modifier = Modifier.size(18.dp),
         )
       }

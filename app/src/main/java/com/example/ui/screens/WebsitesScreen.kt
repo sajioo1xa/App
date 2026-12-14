@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
@@ -80,6 +81,7 @@ import com.example.data.model.AdFormat
 import com.example.data.model.AdStatus
 import com.example.ui.MainUiState
 import com.example.ui.components.ActivePhoneStrip
+import com.example.ui.components.ActiveProxyStrip
 import com.example.ui.components.AdStatusBadge
 import com.example.ui.components.SafetyGuideDialog
 import com.example.ui.components.formatTimestamp
@@ -92,10 +94,12 @@ fun WebsitesScreen(
   onAddWebsite: (name: String, url: String, formats: String, zoneKey: String, scanNow: Boolean) -> Unit,
   onQuickScanWebsite: (WebsiteEntity) -> Unit,
   onOpenLiveInspector: (websiteId: Long?, url: String) -> Unit,
+  onOpenAutomationForSite: (WebsiteEntity) -> Unit,
   onQuickScanRawUrl: (String) -> Unit,
   onDismissQuickBanner: () -> Unit,
   onDeleteWebsite: (Long) -> Unit,
   onSwitchPhoneTab: () -> Unit,
+  onSwitchProxyTab: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var showAddSheet by remember { mutableStateOf(false) }
@@ -135,8 +139,18 @@ fun WebsitesScreen(
         item {
           ActivePhoneStrip(
             activePhone = uiState.activePhone,
+            effectiveProxy = uiState.effectiveActiveProxy,
             totalPhones = uiState.phoneProfiles.size,
             onSwitchClick = onSwitchPhoneTab,
+          )
+        }
+
+        item {
+          ActiveProxyStrip(
+            activeProxy = uiState.activeProxy,
+            totalProxies = uiState.proxies.size,
+            autoRotatePool = uiState.autoRotatePool,
+            onSwitchClick = onSwitchProxyTab,
           )
         }
 
@@ -198,6 +212,7 @@ fun WebsitesScreen(
               activePhone = uiState.activePhone,
               onQuickScan = { onQuickScanWebsite(site) },
               onOpenLive = { onOpenLiveInspector(site.id, site.url) },
+              onOpenAutomation = { onOpenAutomationForSite(site) },
               onDelete = { onDeleteWebsite(site.id) },
             )
           }
@@ -455,6 +470,7 @@ private fun WebsiteItemCard(
   activePhone: PhoneProfileEntity?,
   onQuickScan: () -> Unit,
   onOpenLive: () -> Unit,
+  onOpenAutomation: () -> Unit,
   onDelete: () -> Unit,
 ) {
   val status = AdStatus.fromName(website.lastStatus)
@@ -564,6 +580,17 @@ private fun WebsiteItemCard(
           )
           Spacer(modifier = Modifier.width(6.dp))
           Text(stringResource(R.string.action_check_live), maxLines = 1)
+        }
+
+        IconButton(
+          onClick = onOpenAutomation,
+          modifier = Modifier.testTag("auto_site_${website.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.PlayCircle,
+            contentDescription = "Run multi-phone automation",
+            tint = MaterialTheme.colorScheme.secondary,
+          )
         }
 
         IconButton(
