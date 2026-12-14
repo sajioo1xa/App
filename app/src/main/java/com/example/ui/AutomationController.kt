@@ -39,9 +39,11 @@ class AutomationController(
   val scrollCommands: SharedFlow<AutomationScrollCommand> = _scrollCommands.asSharedFlow()
 
   private val sessionIdGenerator = AtomicLong(1L)
+  private val openedOrdinalCounter = AtomicLong(0L)
   private val rotationCounter = AtomicLong(0L)
   private val slotJobs = mutableListOf<Job>()
   private val sessionUsedStickyIds = Collections.synchronizedSet(HashSet<Long>())
+  private var siteClickCycleOffset = 0
   private var masterRunning = false
 
   fun updateConfig(transform: (AutomationConfig) -> AutomationConfig) {
@@ -103,6 +105,8 @@ class AutomationController(
       )
 
     sessionUsedStickyIds.clear()
+    openedOrdinalCounter.set(0L)
+    siteClickCycleOffset = Random.nextInt(5)
     val proxies = proxiesProvider()
     val initialSlots = mutableListOf<AutomationPhoneSlot>()
     val usedPhoneIds = mutableSetOf<Long>()
@@ -130,6 +134,8 @@ class AutomationController(
       }
       val env = DeviceEnvironmentProfile.buildForPhone(phone, proxy?.lastCountry)
       val duration = randomDurationSeconds(cleanConfig.minDurationSec, cleanConfig.maxDurationSec)
+      val willClickSite =
+        shouldClickSiteInCycle(openedOrdinalCounter.getAndIncrement(), siteClickCycleOffset)
       initialSlots.add(
         AutomationPhoneSlot(
           slotIndex = slotIdx,
@@ -143,6 +149,7 @@ class AutomationController(
           remainingSec = duration,
           scrollPercent = 0,
           scrollAction = "Opening website…",
+          willClickSiteLink = willClickSite,
           adStatus = AdStatus.UNCHECKED,
           isChecking = true,
           statusMessage =
@@ -237,6 +244,7 @@ class AutomationController(
       }
 
       // 2. Load & inspect Adsterra tags via this phone's User-Agent and dedicated proxy
+      var discoveredInternalLinks: List<String> = emptyList()
       scope.launch(Dispatchers.IO) {
         val scanResult =
           AdsterraDetector.quickScanWebsite(
@@ -247,6 +255,7 @@ class AutomationController(
             proxy = currentProxy,
           )
         if (!masterRunning) return@launch
+        discoveredInternalLinks = scanResult.internalLinks
         val hits =
           scanResult.matchedScripts.size +
             scanResult.matchedKeys.size +
@@ -261,10 +270,19 @@ class AutomationController(
         }
       }
 
-      // 3. Countdown timer (1–3 min) + natural random scrolling
+      // 3. Countdown timer (1–3 min) + natural random scrolling + 1-in-5 safe website click
       var nextScrollTick = Random.nextInt(3, 7)
       var elapsed = 0
       var currentScroll = 0
+      var didClickSiteLink = false
+      val siteClickAtSec =
+        if (slot.willClickSiteLink) {
+          val minTick = (slot.totalDurationSec * 30 / 100).coerceAtLeast(10)
+          val maxTick = (slot.totalDurationSec * 65 / 100).coerceAtLeast(minTick + 4)
+          Random.nextInt(minTick, maxTick + 1)
+        } else {
+          -1
+        }
 
       for (secLeft in slot.totalDurationSec downTo 1) {
         if (!scope.isActive || !masterRunning) return
@@ -275,8 +293,40 @@ class AutomationController(
         var newAction: String? = null
         var newPercent = currentScroll
         var deltaY = 0
+        var clickedPageUrlUpdate: String? = null
 
-        if (config.autoScroll && elapsed >= nextScrollTick) {
+        if (!didClickSiteLink && slot.willClickSiteLink && elapsed >= siteClickAtSec) {
+          didClickSiteLink = true
+          if (_state.value.watchedSlotIndex == slotIndex) {
+            _scrollCommands.tryEmit(
+              AutomationScrollCommand(
+                sessionId = currentSessionId,
+                deltaY = 0,
+                targetPercent = currentScroll,
+                clickSiteLink = true,
+              )
+            )
+          }
+          val internalPool = discoveredInternalLinks
+          if (internalPool.isNotEmpty()) {
+            val nextPageUrl = internalPool[Random.nextInt(internalPool.size)]
+            clickedPageUrlUpdate = nextPageUrl
+            val shortPath =
+              nextPageUrl.removePrefix("https://").removePrefix("http://").take(30)
+            newAction = "Clicked site link: $shortPath"
+            scope.launch(Dispatchers.IO) {
+              AdsterraDetector.quickScanWebsite(
+                rawUrl = nextPageUrl,
+                userAgent = currentPhone.userAgent,
+                locale = currentPhone.locale,
+                expectedZoneKey = config.expectedZoneKey,
+                proxy = currentProxy,
+              )
+            }
+          } else {
+            newAction = "Browsing internal site link…"
+          }
+        } else if (config.autoScroll && elapsed >= nextScrollTick) {
           nextScrollTick = elapsed + Random.nextInt(4, 9)
           val roll = Random.nextInt(100)
           when {
@@ -313,6 +363,7 @@ class AutomationController(
             remainingSec = secLeft - 1,
             scrollPercent = currentScroll,
             scrollAction = newAction ?: s.scrollAction,
+            clickedSitePageUrl = clickedPageUrlUpdate ?: s.clickedSitePageUrl,
           )
         }
       }
@@ -371,6 +422,8 @@ class AutomationController(
       }
       val nextEnv = DeviceEnvironmentProfile.buildForPhone(nextPhone, nextProxy?.lastCountry)
       val nextDuration = randomDurationSeconds(config.minDurationSec, config.maxDurationSec)
+      val nextWillClickSite =
+        shouldClickSiteInCycle(openedOrdinalCounter.getAndIncrement(), siteClickCycleOffset)
       val nextSlot =
         AutomationPhoneSlot(
           slotIndex = slotIndex,
@@ -384,6 +437,7 @@ class AutomationController(
           remainingSec = nextDuration,
           scrollPercent = 0,
           scrollAction = "Opening website…",
+          willClickSiteLink = nextWillClickSite,
           adStatus = AdStatus.UNCHECKED,
           isChecking = true,
           statusMessage =
@@ -461,6 +515,13 @@ class AutomationController(
       if (rotatingFallback.isEmpty()) return null
       val fallbackIndex = Math.floorMod(slotIndex + rotationStep, rotatingFallback.size)
       return rotatingFallback[fallbackIndex]
+    }
+
+    fun shouldClickSiteInCycle(
+      sessionZeroIndex: Long,
+      cycleOffset: Int,
+    ): Boolean {
+      return Math.floorMod(sessionZeroIndex, 5L) == Math.floorMod(cycleOffset, 5).toLong()
     }
 
     fun randomDurationSeconds(

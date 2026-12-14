@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -90,6 +91,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.ProxyManager
+import com.example.data.detector.WebNavigationGuard
 import com.example.data.model.AdStatus
 import com.example.data.model.AutomationPhoneSlot
 import com.example.data.model.AutomationScrollCommand
@@ -625,10 +627,17 @@ private fun LiveWatchedPhoneCard(
       val wv = webViewRef ?: return@collect
       if (cmd.sessionId == slot.sessionId && !isDestroyed && !rendererCrashed) {
         runCatching {
-          wv.evaluateJavascript(
-            "window.scrollBy({ top: ${cmd.deltaY}, left: 0, behavior: 'smooth' });",
-            null,
-          )
+          if (cmd.clickSiteLink) {
+            wv.evaluateJavascript(
+              WebNavigationGuard.buildSafeInternalSiteClickJs(targetUrl),
+              null,
+            )
+          } else {
+            wv.evaluateJavascript(
+              "window.scrollBy({ top: ${cmd.deltaY}, left: 0, behavior: 'smooth' });",
+              null,
+            )
+          }
         }
       }
     }
@@ -732,7 +741,7 @@ private fun LiveWatchedPhoneCard(
                       useWideViewPort = true
                       loadWithOverviewMode = true
                       javaScriptCanOpenWindowsAutomatically = false
-                      setSupportMultipleWindows(false)
+                      setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
@@ -741,6 +750,21 @@ private fun LiveWatchedPhoneCard(
 
                     webViewClient =
                       object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                        ): Boolean {
+                          if (request?.isForMainFrame != true) return false
+                          val navUrl = request.url?.toString().orEmpty()
+                          return WebNavigationGuard.shouldBlockMainFrameNavigation(
+                            targetUrl = navUrl,
+                            siteUrl = targetUrl,
+                            stayOnSite = true,
+                            hasUserGesture = request.hasGesture(),
+                            expectedZoneKey = expectedZoneKey,
+                          )
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
                           pendingEnvInitJs?.let { js ->
@@ -840,7 +864,15 @@ private fun LiveWatchedPhoneCard(
                         }
                       }
 
-                    webChromeClient = WebChromeClient()
+                    webChromeClient =
+                      object : WebChromeClient() {
+                        override fun onCreateWindow(
+                          view: WebView?,
+                          isDialog: Boolean,
+                          isUserGesture: Boolean,
+                          resultMsg: Message?,
+                        ): Boolean = false
+                      }
                     webViewRef = this
                   }
                 },
@@ -1029,6 +1061,27 @@ private fun AutomationSlotCard(
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
         )
+        if (slot.willClickSiteLink) {
+          Spacer(modifier = Modifier.width(6.dp))
+          Surface(
+            color =
+              if (slot.clickedSitePageUrl.isNotBlank()) MaterialTheme.colorScheme.secondaryContainer
+              else MaterialTheme.colorScheme.surfaceVariant,
+            shape = CircleShape,
+          ) {
+            Text(
+              text = if (slot.clickedSitePageUrl.isNotBlank()) "Site Visited" else "Site Click",
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                if (slot.clickedSitePageUrl.isNotBlank()) {
+                  MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+          }
+        }
         if (isWatched) {
           Spacer(modifier = Modifier.width(6.dp))
           Text(

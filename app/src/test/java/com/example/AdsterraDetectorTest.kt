@@ -4,6 +4,7 @@ import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
+import com.example.data.detector.WebNavigationGuard
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
@@ -324,5 +325,122 @@ class AdsterraDetectorTest {
     assertEquals("csvuser", result.parsed[3].username)
     assertEquals("1.1.1.1", result.parsed[4].host)
     assertEquals("2.2.2.2", result.parsed[5].host)
+  }
+
+  @Test
+  fun webNavigationGuard_blocksExternalRedirectsAndAllowsSameSite() {
+    val siteUrl = "https://mysite.com/post-1"
+
+    // Same site / www / subdomain allowed
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://www.mysite.com/post-2",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+      )
+    )
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://blog.mysite.com/feed",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+      )
+    )
+
+    // Blogger country ccTLD allowed for same blog
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://myadblog.blogspot.co.uk/2026/news.html",
+        siteUrl = "https://myadblog.blogspot.com",
+        stayOnSite = true,
+      )
+    )
+
+    // External auto-redirect (no user gesture), ad domain, and non-http scheme blocked
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://random-offer-page.xyz/landing",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = false,
+      )
+    )
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://www.effectivegatecpm.com/xyz123",
+        siteUrl = siteUrl,
+        stayOnSite = false,
+        hasUserGesture = false,
+      )
+    )
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "intent://open#Intent;scheme=https;end",
+        siteUrl = siteUrl,
+        stayOnSite = false,
+        hasUserGesture = true,
+      )
+    )
+
+    // Manual user tap/click allows external redirects & popunders
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://random-offer-page.xyz/landing",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = true,
+      )
+    )
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://www.effectivegatecpm.com/xyz123",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = true,
+      )
+    )
+
+    // Explicit Allow override lets one-time navigation proceed
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://partner-site.com/article",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        allowedOverrideUrl = "https://partner-site.com/article",
+      )
+    )
+  }
+
+  @Test
+  fun extractSafeInternalLinksFromHtml_onlyReturnsSameSiteContentLinksAndExcludesAds() {
+    val html =
+      """
+      <html><body>
+        <a href="/post-1">First Article</a>
+        <a href="https://www.mysite.com/about">About Us</a>
+        <a href="https://mysite.com/image.png">Logo</a>
+        <a href="https://www.effectivegatecpm.com/ad123">Ad Link</a>
+        <a href="/promo" target="_blank">Popup Link</a>
+        <a href="/sponsor" rel="sponsored">Sponsored</a>
+        <a href="https://external-partner.com/offer">External</a>
+      </body></html>
+      """.trimIndent()
+
+    val links = WebNavigationGuard.extractSafeInternalLinksFromHtml(html, "https://mysite.com")
+    assertEquals(
+      listOf("https://mysite.com/post-1", "https://www.mysite.com/about"),
+      links,
+    )
+  }
+
+  @Test
+  fun automationController_schedulesExactlyOneInFivePhonesForSiteClick() {
+    val cycleOffset = 2
+    val batch1 = (0L..4L).count { AutomationController.shouldClickSiteInCycle(it, cycleOffset) }
+    val batch2 = (5L..9L).count { AutomationController.shouldClickSiteInCycle(it, cycleOffset) }
+    val batch4 = (0L..19L).count { AutomationController.shouldClickSiteInCycle(it, cycleOffset) }
+    assertEquals(1, batch1)
+    assertEquals(1, batch2)
+    assertEquals(4, batch4)
   }
 }

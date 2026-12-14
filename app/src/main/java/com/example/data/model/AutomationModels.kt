@@ -26,6 +26,8 @@ data class AutomationPhoneSlot(
   val remainingSec: Int,
   val scrollPercent: Int = 0,
   val scrollAction: String = "Opening website…",
+  val willClickSiteLink: Boolean = false,
+  val clickedSitePageUrl: String = "",
   val adStatus: AdStatus = AdStatus.UNCHECKED,
   val detectedCount: Int = 0,
   val isChecking: Boolean = true,
@@ -36,6 +38,7 @@ data class AutomationScrollCommand(
   val sessionId: Long,
   val deltaY: Int,
   val targetPercent: Int,
+  val clickSiteLink: Boolean = false,
 )
 
 data class AutomationState(

@@ -18,6 +18,7 @@ data class AdScanResult(
   val expectedKeyFound: Boolean?,
   val summary: String,
   val details: String,
+  val internalLinks: List<String> = emptyList(),
 )
 
 data class LiveDomReport(
@@ -256,6 +257,8 @@ object AdsterraDetector {
               }
             }.trim()
 
+          val internalLinks = WebNavigationGuard.extractSafeInternalLinksFromHtml(html, url)
+
           AdScanResult(
             status = status,
             httpCode = code,
@@ -266,6 +269,7 @@ object AdsterraDetector {
             expectedKeyFound = expectedFound,
             summary = summary,
             details = details,
+            internalLinks = internalLinks,
           )
         }
       } catch (e: Exception) {

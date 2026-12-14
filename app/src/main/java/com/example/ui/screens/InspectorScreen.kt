@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -101,6 +102,7 @@ import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.LiveDomReport
 import com.example.data.detector.ProxyManager
+import com.example.data.detector.WebNavigationGuard
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
@@ -790,7 +792,7 @@ fun InspectorScreen(
                       builtInZoomControls = true
                       displayZoomControls = false
                       javaScriptCanOpenWindowsAutomatically = false
-                      setSupportMultipleWindows(false)
+                      setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
@@ -799,6 +801,22 @@ fun InspectorScreen(
 
                     webViewClient =
                       object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                        ): Boolean {
+                          if (request?.isForMainFrame != true) return false
+                          val targetUrl = request.url?.toString().orEmpty()
+                          // Silently prevent automatic non-click off-site redirects; manual clicks always open freely
+                          return WebNavigationGuard.shouldBlockMainFrameNavigation(
+                            targetUrl = targetUrl,
+                            siteUrl = normalizedInitialUrl,
+                            stayOnSite = true,
+                            hasUserGesture = request.hasGesture(),
+                            expectedZoneKey = expectedZoneKey,
+                          )
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
                           if (!url.isNullOrBlank()) currentUrl = url
@@ -902,6 +920,61 @@ fun InspectorScreen(
 
                     webChromeClient =
                       object : WebChromeClient() {
+                        override fun onCreateWindow(
+                          view: WebView?,
+                          isDialog: Boolean,
+                          isUserGesture: Boolean,
+                          resultMsg: Message?,
+                        ): Boolean {
+                          // Silently ignore automatic popups without a click; allow popunders/new tabs on manual click
+                          if (!isUserGesture || view == null || resultMsg == null) {
+                            return false
+                          }
+                          val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                          var popupHandled = false
+                          val tempWebView = WebView(view.context).apply {
+                            webViewClient =
+                              object : WebViewClient() {
+                                private fun forwardAndCleanup(popupView: WebView?, url: String?) {
+                                  if (popupHandled) return
+                                  popupHandled = true
+                                  if (!url.isNullOrBlank() && url.startsWith("http", ignoreCase = true)) {
+                                    mainHandler.post {
+                                      if (!isDestroyed && webViewRef === view) {
+                                        view.loadUrl(url)
+                                      }
+                                    }
+                                  }
+                                  mainHandler.post {
+                                    runCatching {
+                                      popupView?.stopLoading()
+                                      popupView?.destroy()
+                                    }
+                                  }
+                                }
+
+                                override fun shouldOverrideUrlLoading(
+                                  popupView: WebView?,
+                                  req: WebResourceRequest?,
+                                ): Boolean {
+                                  forwardAndCleanup(popupView, req?.url?.toString())
+                                  return true
+                                }
+
+                                override fun onPageStarted(
+                                  popupView: WebView?,
+                                  url: String?,
+                                  favicon: Bitmap?,
+                                ) {
+                                  forwardAndCleanup(popupView, url)
+                                }
+                              }
+                          }
+                          transport.webView = tempWebView
+                          resultMsg.sendToTarget()
+                          return true
+                        }
+
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                           pageProgress = newProgress
                         }
