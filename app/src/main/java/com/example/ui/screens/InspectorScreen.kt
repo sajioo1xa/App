@@ -17,9 +17,13 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.LiveDomReport
 import com.example.data.detector.ProxyManager
 import com.example.data.local.PhoneProfileEntity
@@ -160,11 +165,17 @@ fun InspectorScreen(
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var envScriptHandler by remember { mutableStateOf<ScriptHandler?>(null) }
+  var pendingEnvInitJs by remember { mutableStateOf<String?>(null) }
   var isDestroyed by remember { mutableStateOf(false) }
 
   val effectiveProxy =
     remember(activePhone, activeProxy, allProxies) {
       ProxyManager.resolveEffectiveProxy(activePhone, activeProxy, allProxies)
+    }
+  val activeEnv =
+    remember(activePhone, effectiveProxy?.lastCountry) {
+      activePhone?.let { DeviceEnvironmentProfile.buildForPhone(it, effectiveProxy?.lastCountry) }
     }
   val isTestingEffectiveProxy = effectiveProxy?.id in testingProxyIds
 
@@ -208,6 +219,11 @@ fun InspectorScreen(
     return buildString {
       appendLine("URL: $currentUrl")
       appendLine("Phone: ${activePhone?.label ?: "Default"}")
+      if (activeEnv != null) {
+        appendLine(
+          "Environment: ${activeEnv.timezoneId} • ${activeEnv.localeTag} • ${activeEnv.webglRenderer}"
+        )
+      }
       appendLine(
         "Phone Network: " +
           if (effectiveProxy != null) {
@@ -306,10 +322,29 @@ fun InspectorScreen(
     isLoading = true
     loadStartMs = System.currentTimeMillis()
 
+    val env =
+      phone?.let { DeviceEnvironmentProfile.buildForPhone(it, proxy?.lastCountry) }
+    val initJs = env?.let { DeviceEnvironmentProfile.buildEnvironmentInitJs(it) }
+    pendingEnvInitJs = initJs
+    runCatching { envScriptHandler?.remove() }
+    envScriptHandler =
+      if (initJs != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        runCatching {
+          WebViewCompat.addDocumentStartJavaScript(wv, initJs, setOf("*"))
+        }.getOrNull()
+      } else {
+        null
+      }
+
     val headers =
-      if (phone != null) {
+      if (phone != null && env != null) {
         wv.settings.userAgentString = phone.userAgent
-        mapOf("Accept-Language" to "${phone.locale},en;q=0.9")
+        val isIos = env.isApple
+        mapOf(
+          "Accept-Language" to env.acceptLanguage,
+          "Sec-CH-UA-Mobile" to "?1",
+          "Sec-CH-UA-Platform" to if (isIos) "\"iOS\"" else "\"Android\"",
+        )
       } else {
         emptyMap()
       }
@@ -320,6 +355,8 @@ fun InspectorScreen(
         if (phone?.cleanSession == true) {
           wv.clearCache(false)
           wv.clearFormData()
+          wv.clearHistory()
+          runCatching { WebStorage.getInstance().deleteAllData() }
           CookieManager.getInstance().removeAllCookies {
             mainHandler.post {
               if (!isDestroyed && webViewRef === wv) {
@@ -337,6 +374,7 @@ fun InspectorScreen(
   DisposableEffect(Unit) {
     onDispose {
       isDestroyed = true
+      runCatching { envScriptHandler?.remove() }
       mainHandler.removeCallbacksAndMessages(null)
       ProxyManager.applyWebViewProxy(null) {}
     }
@@ -512,7 +550,10 @@ fun InspectorScreen(
             ) {
               Text(
                 text =
-                  "${activePhone.label} • ${activePhone.viewportWidth}×${activePhone.viewportHeight}",
+                  buildString {
+                    append("${activePhone.label} • ${activePhone.viewportWidth}×${activePhone.viewportHeight}")
+                    if (activeEnv != null) append(" • ${activeEnv.timezoneId}")
+                  },
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -742,7 +783,6 @@ fun InspectorScreen(
                     settings.apply {
                       javaScriptEnabled = true
                       domStorageEnabled = true
-                      databaseEnabled = true
                       loadsImagesAutomatically = true
                       mediaPlaybackRequiresUserGesture = false
                       useWideViewPort = true
@@ -751,6 +791,7 @@ fun InspectorScreen(
                       displayZoomControls = false
                       javaScriptCanOpenWindowsAutomatically = false
                       setSupportMultipleWindows(false)
+                      setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
@@ -763,6 +804,9 @@ fun InspectorScreen(
                           if (!url.isNullOrBlank()) currentUrl = url
                           isLoading = true
                           pageError = null
+                          pendingEnvInitJs?.let { js ->
+                            runCatching { view?.evaluateJavascript(js, null) }
+                          }
                         }
 
                         override fun shouldInterceptRequest(
@@ -1111,11 +1155,17 @@ fun InspectorScreen(
             }
           }
         }
+        val availableProxies =
+          remember(allProxies, effectiveProxy?.id) {
+            allProxies.filter {
+              !(it.mode == ProxyMode.STICKY.name && it.isUsed && it.id != effectiveProxy?.id)
+            }
+          }
         LazyColumn(
           modifier = Modifier.fillMaxWidth().height(280.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(items = allProxies, key = { it.id }) { proxy ->
+          items(items = availableProxies, key = { it.id }) { proxy ->
             val selected = proxy.id == effectiveProxy?.id
             val isRot = proxy.mode == ProxyMode.ROTATING.name
             Surface(

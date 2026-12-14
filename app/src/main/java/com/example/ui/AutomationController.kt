@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.ProxyManager
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
@@ -9,7 +10,9 @@ import com.example.data.model.AutomationConfig
 import com.example.data.model.AutomationPhoneSlot
 import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
+import com.example.data.model.ProxyMode
 import com.example.data.repository.InspectorRepository
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +41,7 @@ class AutomationController(
   private val sessionIdGenerator = AtomicLong(1L)
   private val rotationCounter = AtomicLong(0L)
   private val slotJobs = mutableListOf<Job>()
+  private val sessionUsedStickyIds = Collections.synchronizedSet(HashSet<Long>())
   private var masterRunning = false
 
   fun updateConfig(transform: (AutomationConfig) -> AutomationConfig) {
@@ -98,10 +102,12 @@ class AutomationController(
         maxDurationSec = config.maxDurationSec.coerceAtLeast(config.minDurationSec.coerceAtLeast(10)),
       )
 
+    sessionUsedStickyIds.clear()
     val proxies = proxiesProvider()
     val initialSlots = mutableListOf<AutomationPhoneSlot>()
     val usedPhoneIds = mutableSetOf<Long>()
     val usedProxyIds = mutableSetOf<Long>()
+    val stickyToMarkUsed = mutableListOf<Pair<Long, String>>()
 
     repeat(cleanConfig.concurrentCount) { slotIdx ->
       val phone = pickRandomPhone(phones, usedPhoneIds)
@@ -112,9 +118,17 @@ class AutomationController(
           rotationStep = rotationCounter.getAndIncrement().toInt(),
           proxies = proxies,
           usedProxyIds = usedProxyIds,
+          consumedStickyIds = sessionUsedStickyIds,
           phone = phone,
         )
-      if (proxy != null) usedProxyIds.add(proxy.id)
+      if (proxy != null) {
+        usedProxyIds.add(proxy.id)
+        if (proxy.mode == ProxyMode.STICKY.name) {
+          sessionUsedStickyIds.add(proxy.id)
+          stickyToMarkUsed.add(proxy.id to phone.label)
+        }
+      }
+      val env = DeviceEnvironmentProfile.buildForPhone(phone, proxy?.lastCountry)
       val duration = randomDurationSeconds(cleanConfig.minDurationSec, cleanConfig.maxDurationSec)
       initialSlots.add(
         AutomationPhoneSlot(
@@ -124,6 +138,7 @@ class AutomationController(
           proxy = proxy,
           resolvedIp = proxy?.lastVerifiedIp.orEmpty(),
           resolvedCountry = proxy?.lastCountry.orEmpty(),
+          timezoneId = env.timezoneId,
           totalDurationSec = duration,
           remainingSec = duration,
           scrollPercent = 0,
@@ -134,6 +149,14 @@ class AutomationController(
             if (proxy != null) "Routing via ${proxy.label}…" else "Direct connection…",
         )
       )
+    }
+
+    if (stickyToMarkUsed.isNotEmpty()) {
+      scope.launch(Dispatchers.IO) {
+        stickyToMarkUsed.forEach { (proxyId, phoneLabel) ->
+          repository.markProxyAsUsed(proxyId, phoneLabel)
+        }
+      }
     }
 
     masterRunning = true
@@ -185,16 +208,22 @@ class AutomationController(
       val currentPhone = slot.phone
       val currentProxy = slot.proxy
 
-      // 1. Verify this slot's proxy exit IP in parallel
+      // 1. Verify this slot's proxy exit IP and align timezone with exit country
       if (currentProxy != null) {
         scope.launch(Dispatchers.IO) {
           val ipRes = ProxyManager.testProxyConnection(currentProxy)
           if (!masterRunning) return@launch
+          val resolvedEnv =
+            DeviceEnvironmentProfile.buildForPhone(
+              currentPhone,
+              if (ipRes.success && ipRes.country.isNotBlank()) ipRes.country else currentProxy.lastCountry,
+            )
           updateSlot(slotIndex, currentSessionId) { s ->
             if (ipRes.success) {
               s.copy(
                 resolvedIp = ipRes.ip,
                 resolvedCountry = ipRes.country,
+                timezoneId = resolvedEnv.timezoneId,
               )
             } else {
               s.copy(
@@ -304,13 +333,13 @@ class AutomationController(
           loadTimeMs = finishedSlot.totalDurationSec * 1000L,
           detectedCount = finishedSlot.detectedCount,
           summary =
-            "Auto ${finishedSlot.totalDurationSec}s • Scrolled ${finishedSlot.scrollPercent}%$ipInfo",
+            "Auto ${finishedSlot.totalDurationSec}s • TZ ${finishedSlot.timezoneId} • Scrolled ${finishedSlot.scrollPercent}%$ipInfo",
           details =
-            "Auto Session (${finishedSlot.totalDurationSec}s)\nPhone: ${finishedSlot.phone.label}\nProxy: ${finishedSlot.proxy?.label ?: "Direct"}$ipInfo\n${finishedSlot.statusMessage}",
+            "Auto Session (${finishedSlot.totalDurationSec}s)\nPhone: ${finishedSlot.phone.label}\nTimezone: ${finishedSlot.timezoneId}\nProxy: ${finishedSlot.proxy?.label ?: "Direct"}$ipInfo\n${finishedSlot.statusMessage}",
         )
       }
 
-      // 5. Pick a new random phone (avoiding phones active in other slots) and a different proxy
+      // 5. Pick a new random phone (avoiding active phones) & a fresh proxy (never reusing used sticky proxies)
       val allPhones = phonesProvider()
       val allProxies = proxiesProvider()
       val activeOtherPhoneIds =
@@ -331,8 +360,16 @@ class AutomationController(
           rotationStep = rotationCounter.getAndIncrement().toInt(),
           proxies = allProxies,
           usedProxyIds = activeOtherProxyIds,
+          consumedStickyIds = sessionUsedStickyIds,
           phone = nextPhone,
         )
+      if (nextProxy != null && nextProxy.mode == ProxyMode.STICKY.name) {
+        sessionUsedStickyIds.add(nextProxy.id)
+        scope.launch(Dispatchers.IO) {
+          repository.markProxyAsUsed(nextProxy.id, nextPhone.label)
+        }
+      }
+      val nextEnv = DeviceEnvironmentProfile.buildForPhone(nextPhone, nextProxy?.lastCountry)
       val nextDuration = randomDurationSeconds(config.minDurationSec, config.maxDurationSec)
       val nextSlot =
         AutomationPhoneSlot(
@@ -342,6 +379,7 @@ class AutomationController(
           proxy = nextProxy,
           resolvedIp = nextProxy?.lastVerifiedIp.orEmpty(),
           resolvedCountry = nextProxy?.lastCountry.orEmpty(),
+          timezoneId = nextEnv.timezoneId,
           totalDurationSec = nextDuration,
           remainingSec = nextDuration,
           scrollPercent = 0,
@@ -399,20 +437,30 @@ class AutomationController(
       rotationStep: Int,
       proxies: List<ProxyEntity>,
       usedProxyIds: Set<Long>,
+      consumedStickyIds: Set<Long> = emptySet(),
       phone: PhoneProfileEntity,
     ): ProxyEntity? {
-      if (proxies.isEmpty()) return null
+      val eligible =
+        proxies.filter { proxy ->
+          val isSticky = proxy.mode == ProxyMode.STICKY.name
+          !(isSticky && (proxy.isUsed || proxy.id in consumedStickyIds))
+        }
+      if (eligible.isEmpty()) return null
+
       val dedicatedId = phone.assignedProxyId
       if (dedicatedId != null && dedicatedId !in usedProxyIds) {
-        proxies.firstOrNull { it.id == dedicatedId }?.let { return it }
+        eligible.firstOrNull { it.id == dedicatedId }?.let { return it }
       }
-      val unused = proxies.filter { it.id !in usedProxyIds }
-      if (unused.isNotEmpty()) {
-        val index = Math.floorMod(slotIndex + rotationStep, unused.size)
-        return unused[index]
+      val unusedInRound = eligible.filter { it.id !in usedProxyIds }
+      if (unusedInRound.isNotEmpty()) {
+        val index = Math.floorMod(slotIndex + rotationStep, unusedInRound.size)
+        return unusedInRound[index]
       }
-      val fallbackIndex = Math.floorMod(slotIndex + rotationStep, proxies.size)
-      return proxies[fallbackIndex]
+      // Never reuse sticky proxies even as fallback; only cycle rotating proxies if available
+      val rotatingFallback = eligible.filter { it.mode == ProxyMode.ROTATING.name }
+      if (rotatingFallback.isEmpty()) return null
+      val fallbackIndex = Math.floorMod(slotIndex + rotationStep, rotatingFallback.size)
+      return rotatingFallback[fallbackIndex]
     }
 
     fun randomDurationSeconds(

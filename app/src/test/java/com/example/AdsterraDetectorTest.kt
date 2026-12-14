@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.local.PhoneProfileEntity
@@ -153,7 +154,14 @@ class AdsterraDetectorTest {
       assertFalse(p.id in chosenPhones)
       chosenPhones.add(p.id)
 
-      val proxy = AutomationController.pickDistinctProxyForSlot(idx, idx, proxies, chosenProxies, p)
+      val proxy =
+        AutomationController.pickDistinctProxyForSlot(
+          slotIndex = idx,
+          rotationStep = idx,
+          proxies = proxies,
+          usedProxyIds = chosenProxies,
+          phone = p,
+        )
       assertNotNull(proxy)
       assertFalse(proxy!!.id in chosenProxies)
       chosenProxies.add(proxy.id)
@@ -163,5 +171,133 @@ class AdsterraDetectorTest {
     }
     assertEquals(5, chosenPhones.size)
     assertEquals(5, chosenProxies.size)
+  }
+
+  @Test
+  fun automationScheduler_neverReusesUsedStickyProxies() {
+    val phone =
+      PhoneProfileEntity(
+        id = 1L,
+        label = "Pixel 9",
+        brand = "Google",
+        model = "Pixel 9",
+        osVersion = "Android 15",
+        userAgent = "UA",
+        viewportWidth = 412,
+        viewportHeight = 915,
+        assignedProxyId = 100L,
+      )
+    val dbUsedSticky =
+      ProxyEntity(
+        id = 100L,
+        label = "Used Sticky 1",
+        host = "10.0.0.1",
+        port = 8001,
+        mode = ProxyMode.STICKY.name,
+        isUsed = true,
+      )
+    val sessionConsumedSticky =
+      ProxyEntity(
+        id = 101L,
+        label = "Session Sticky 2",
+        host = "10.0.0.2",
+        port = 8002,
+        mode = ProxyMode.STICKY.name,
+        isUsed = false,
+      )
+    val freshSticky =
+      ProxyEntity(
+        id = 102L,
+        label = "Fresh Sticky 3",
+        host = "10.0.0.3",
+        port = 8003,
+        mode = ProxyMode.STICKY.name,
+        isUsed = false,
+      )
+    val rotating =
+      ProxyEntity(
+        id = 200L,
+        label = "Rotating Pool",
+        host = "10.0.0.4",
+        port = 8004,
+        mode = ProxyMode.ROTATING.name,
+      )
+
+    val pickedFresh =
+      AutomationController.pickDistinctProxyForSlot(
+        slotIndex = 0,
+        rotationStep = 0,
+        proxies = listOf(dbUsedSticky, sessionConsumedSticky, freshSticky),
+        usedProxyIds = emptySet(),
+        consumedStickyIds = setOf(101L),
+        phone = phone,
+      )
+    assertEquals(102L, pickedFresh?.id)
+
+    val noneLeft =
+      AutomationController.pickDistinctProxyForSlot(
+        slotIndex = 0,
+        rotationStep = 0,
+        proxies = listOf(dbUsedSticky, sessionConsumedSticky),
+        usedProxyIds = emptySet(),
+        consumedStickyIds = setOf(101L),
+        phone = phone,
+      )
+    assertNull(noneLeft)
+
+    val fallbackToRotating =
+      AutomationController.pickDistinctProxyForSlot(
+        slotIndex = 1,
+        rotationStep = 0,
+        proxies = listOf(dbUsedSticky, sessionConsumedSticky, rotating),
+        usedProxyIds = setOf(200L),
+        consumedStickyIds = setOf(101L),
+        phone = phone,
+      )
+    assertEquals(200L, fallbackToRotating?.id)
+  }
+
+  @Test
+  fun deviceEnvironmentProfile_alignsTimezoneAndPlatformWithProxyCountryAndPhone() {
+    val iphone =
+      PhoneProfileEntity(
+        id = 12L,
+        label = "iPhone 15 Pro",
+        brand = "Apple",
+        model = "iPhone 15 Pro",
+        osVersion = "iOS 17.5",
+        userAgent = "UA",
+        viewportWidth = 393,
+        viewportHeight = 852,
+        locale = "en-US",
+      )
+    val samsung =
+      PhoneProfileEntity(
+        id = 25L,
+        label = "Galaxy S24",
+        brand = "Samsung",
+        model = "S24",
+        osVersion = "Android 14",
+        userAgent = "UA",
+        viewportWidth = 412,
+        viewportHeight = 915,
+        locale = "en-US",
+      )
+
+    val ukIphoneEnv = DeviceEnvironmentProfile.buildForPhone(iphone, proxyCountry = "United Kingdom")
+    assertEquals("Europe/London", ukIphoneEnv.timezoneId)
+    assertEquals("en-GB", ukIphoneEnv.localeTag)
+    assertEquals("iPhone", ukIphoneEnv.platform)
+    assertEquals("Apple Computer, Inc.", ukIphoneEnv.vendor)
+
+    val pkAndroidEnv = DeviceEnvironmentProfile.buildForPhone(samsung, proxyCountry = "Pakistan")
+    assertEquals("Asia/Karachi", pkAndroidEnv.timezoneId)
+    assertEquals(-300, pkAndroidEnv.jsTimezoneOffsetMinutes)
+    assertEquals("Linux armv8l", pkAndroidEnv.platform)
+
+    val initJs = DeviceEnvironmentProfile.buildEnvironmentInitJs(pkAndroidEnv)
+    assertTrue(initJs.contains("Asia/Karachi"))
+    assertTrue(initJs.contains("Linux armv8l"))
+    assertTrue(initJs.contains("getTimezoneOffset"))
   }
 }

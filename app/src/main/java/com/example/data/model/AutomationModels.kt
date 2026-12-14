@@ -21,6 +21,7 @@ data class AutomationPhoneSlot(
   val proxy: ProxyEntity?,
   val resolvedIp: String = "",
   val resolvedCountry: String = "",
+  val timezoneId: String = "",
   val totalDurationSec: Int,
   val remainingSec: Int,
   val scrollPercent: Int = 0,

@@ -137,11 +137,24 @@ object AdsterraDetector {
       val startNs = System.nanoTime()
       try {
         val activeClient = if (proxy == null) client else ProxyManager.buildOkHttpClient(proxy)
+        val acceptLang =
+          if (proxy != null && proxy.lastCountry.isNotBlank()) {
+            val regionLocale =
+              DeviceEnvironmentProfile.resolveLocaleForRegion(proxy.lastCountry, locale)
+            val langOnly = regionLocale.substringBefore("-")
+            "$regionLocale,$langOnly;q=0.9,en;q=0.8"
+          } else {
+            val langOnly = locale.substringBefore("-").ifBlank { "en" }
+            "$locale,$langOnly;q=0.9,en;q=0.8"
+          }
+        val isIos = userAgent.contains("iPhone", ignoreCase = true)
         val request =
           Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
-            .header("Accept-Language", "$locale,en;q=0.9")
+            .header("Accept-Language", acceptLang)
+            .header("Sec-CH-UA-Mobile", "?1")
+            .header("Sec-CH-UA-Platform", if (isIos) "\"iOS\"" else "\"Android\"")
             .header(
               "Accept",
               "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

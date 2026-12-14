@@ -187,6 +187,10 @@ class InspectorRepository(
     }
   }
 
+  suspend fun markProxyAsUsed(proxyId: Long, phoneLabel: String) {
+    proxyDao.markUsed(proxyId, phoneLabel, System.currentTimeMillis())
+  }
+
   suspend fun rotateToNextRotatingProxy(): ProxyEntity? {
     val rotating = proxyDao.getByMode(ProxyMode.ROTATING.name)
     if (rotating.isEmpty()) return null

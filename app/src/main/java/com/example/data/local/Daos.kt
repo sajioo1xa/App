@@ -113,6 +113,9 @@ interface ProxyDao {
     markActive(id)
   }
 
+  @Query("UPDATE proxies SET isUsed = 1, usedAt = :usedAt, usedByPhoneLabel = :phoneLabel WHERE id = :proxyId")
+  suspend fun markUsed(proxyId: Long, phoneLabel: String, usedAt: Long)
+
   @Query("DELETE FROM proxies WHERE id = :id")
   suspend fun deleteById(id: Long)
 }

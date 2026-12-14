@@ -786,7 +786,13 @@ private fun PhoneProxyPickerSheet(
       }
     }
 
-    if (proxies.isEmpty()) {
+    val availableProxies =
+      remember(proxies, phone.assignedProxyId) {
+        proxies.filter {
+          !(it.mode == ProxyMode.STICKY.name && it.isUsed && it.id != phone.assignedProxyId)
+        }
+      }
+    if (availableProxies.isEmpty()) {
       OutlinedButton(
         onClick = onOpenProxiesTab,
         modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -800,7 +806,7 @@ private fun PhoneProxyPickerSheet(
         modifier = Modifier.fillMaxWidth().height(260.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        items(items = proxies, key = { it.id }) { proxy ->
+        items(items = availableProxies, key = { it.id }) { proxy ->
           val selected = phone.assignedProxyId == proxy.id
           val isRot = proxy.mode == ProxyMode.ROTATING.name
           Surface(
@@ -999,15 +1005,17 @@ private fun AddPhoneSheetContent(
             showProxyDropdown = false
           },
         )
-        proxies.forEach { proxy ->
-          DropdownMenuItem(
-            text = { Text("[${ProxyMode.fromName(proxy.mode).label}] ${proxy.label}") },
-            onClick = {
-              selectedProxyId = proxy.id
-              showProxyDropdown = false
-            },
-          )
-        }
+        proxies
+          .filter { !(it.mode == ProxyMode.STICKY.name && it.isUsed) }
+          .forEach { proxy ->
+            DropdownMenuItem(
+              text = { Text("[${ProxyMode.fromName(proxy.mode).label}] ${proxy.label}") },
+              onClick = {
+                selectedProxyId = proxy.id
+                showProxyDropdown = false
+              },
+            )
+          }
       }
     }
 

@@ -70,11 +70,13 @@ import com.example.data.local.ProxyEntity
 import com.example.data.model.ProxyMode
 import com.example.data.model.ProxyProtocol
 import com.example.ui.MainUiState
+import com.example.ui.components.formatTimestamp
 
 private enum class ProxySectionFilter(val label: String) {
   ALL("All"),
   ROTATING("Rotating"),
   STICKY("Sticky"),
+  USED("Used"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,7 +108,13 @@ fun ProxiesScreen(
   val rotatingProxies =
     remember(uiState.proxies) { uiState.proxies.filter { it.mode == ProxyMode.ROTATING.name } }
   val stickyProxies =
-    remember(uiState.proxies) { uiState.proxies.filter { it.mode == ProxyMode.STICKY.name } }
+    remember(uiState.proxies) {
+      uiState.proxies.filter { it.mode == ProxyMode.STICKY.name && !it.isUsed }
+    }
+  val usedStickyProxies =
+    remember(uiState.proxies) {
+      uiState.proxies.filter { it.mode == ProxyMode.STICKY.name && it.isUsed }
+    }
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
@@ -226,9 +234,9 @@ fun ProxiesScreen(
           if (stickyProxies.isEmpty()) {
             item {
               EmptyProxySectionCard(
-                title = "No Sticky Proxies Added",
+                title = "No Available Sticky Proxies",
                 subtitle =
-                  "Add a sticky session proxy (10m / 30m / Static IP) when you want the same IP locked across page reloads.",
+                  "Add sticky proxies (10m / 30m / Static IP). Once any phone picks a sticky proxy, it automatically moves to Used so it is never reused.",
                 buttonLabel = "Add Sticky Proxy",
                 isRotating = false,
                 onAddClick = { addSheetMode = ProxyMode.STICKY },
@@ -236,6 +244,38 @@ fun ProxiesScreen(
             }
           } else {
             items(items = stickyProxies, key = { it.id }) { proxy ->
+              ProxyItemCard(
+                proxy = proxy,
+                isTesting = proxy.id in uiState.testingProxyIds,
+                onUse = { onSetActiveProxy(proxy.id) },
+                onDisable = { onSetActiveProxy(null) },
+                onTest = { onTestProxy(proxy) },
+                onDelete = { onDeleteProxy(proxy) },
+              )
+            }
+          }
+        }
+
+        if (sectionFilter == ProxySectionFilter.ALL ||
+          sectionFilter == ProxySectionFilter.USED
+        ) {
+          item {
+            UsedStickySectionHeader(count = usedStickyProxies.size)
+          }
+
+          if (usedStickyProxies.isEmpty()) {
+            item {
+              EmptyProxySectionCard(
+                title = "No Used Sticky Proxies Yet",
+                subtitle =
+                  "Sticky proxies picked by a phone automatically appear here and stay locked from reuse.",
+                buttonLabel = "Add Sticky Proxy",
+                isRotating = false,
+                onAddClick = { addSheetMode = ProxyMode.STICKY },
+              )
+            }
+          } else {
+            items(items = usedStickyProxies, key = { "used_${it.id}" }) { proxy ->
               ProxyItemCard(
                 proxy = proxy,
                 isTesting = proxy.id in uiState.testingProxyIds,
@@ -554,6 +594,42 @@ private fun StickySectionHeader(
 }
 
 @Composable
+private fun UsedStickySectionHeader(count: Int) {
+  Card(
+    colors =
+      CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+      ),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+    shape = RoundedCornerShape(16.dp),
+    modifier = Modifier.testTag("used_sticky_section_header"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        Icons.Filled.CheckCircle,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Column {
+        Text(
+          text = "Used Sticky Proxies ($count)",
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text = "Consumed by a phone — locked so they are never used again",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun EmptyProxySectionCard(
   title: String,
   subtitle: String,
@@ -657,11 +733,17 @@ private fun ProxyItemCard(
             )
             Text(
               text =
-                "${proxy.protocol} • ${proxy.host}:${proxy.port}" +
-                  if (!isRotating) " • ${proxy.stickyDuration}" else "",
+                buildString {
+                  append("${proxy.protocol} • ${proxy.host}:${proxy.port}")
+                  if (!isRotating) append(" • ${proxy.stickyDuration}")
+                  if (proxy.isUsed) {
+                    val byPhone = proxy.usedByPhoneLabel.ifBlank { "Phone" }
+                    append(" • Used by $byPhone (${formatTimestamp(proxy.usedAt)})")
+                  }
+                },
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
           }
@@ -680,6 +762,22 @@ private fun ProxyItemCard(
               Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(14.dp))
               Spacer(modifier = Modifier.width(4.dp))
               Text("Active", style = MaterialTheme.typography.labelLarge)
+            }
+          }
+        } else if (proxy.isUsed && !isRotating) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            shape = CircleShape,
+            modifier = Modifier.testTag("used_proxy_badge_${proxy.id}"),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+              Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Used", style = MaterialTheme.typography.labelLarge)
             }
           }
         } else {
@@ -795,7 +893,7 @@ private fun AddProxySheetContent(
   var password by remember { mutableStateOf("") }
   var stickyDuration by remember { mutableStateOf("10 min") }
   var stickySessionId by remember { mutableStateOf("") }
-  var activateNow by remember { mutableStateOf(true) }
+  var activateNow by remember(initialMode) { mutableStateOf(initialMode == ProxyMode.ROTATING) }
 
   Column(
     modifier =

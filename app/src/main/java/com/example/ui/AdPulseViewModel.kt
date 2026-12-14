@@ -289,11 +289,20 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
 
   fun assignProxyToPhone(phoneId: Long, proxyId: Long?) {
     viewModelScope.launch {
-      repository.assignProxyToPhone(phoneId, proxyId)
       val state = uiState.value
       val target =
         if (proxyId != null) state.proxies.firstOrNull { it.id == proxyId }
         else state.activeProxy
+      if (proxyId != null && target != null && target.mode == ProxyMode.STICKY.name && target.isUsed) {
+        toastMessage.value = "This Sticky proxy is already Used and cannot be reused"
+        return@launch
+      }
+      repository.assignProxyToPhone(phoneId, proxyId)
+      if (proxyId != null && target != null && target.mode == ProxyMode.STICKY.name) {
+        val phoneLabel =
+          state.phoneProfiles.firstOrNull { it.id == phoneId }?.label ?: "Phone #$phoneId"
+        repository.markProxyAsUsed(target.id, phoneLabel)
+      }
       if (state.activePhone?.id == phoneId) {
         ProxyManager.applyWebViewProxy(target) {}
       }
@@ -345,6 +354,10 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         )
       if (activateImmediately) {
         val activeEntity = added.copy(isActive = true)
+        if (mode == ProxyMode.STICKY) {
+          val phoneLabel = uiState.value.activePhone?.label ?: "Active Phone"
+          repository.markProxyAsUsed(activeEntity.id, phoneLabel)
+        }
         ProxyManager.applyWebViewProxy(activeEntity) {}
         testProxyInternal(activeEntity, showToast = false)
       }
@@ -354,12 +367,25 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
 
   fun setActiveProxy(id: Long?) {
     viewModelScope.launch {
+      if (id != null) {
+        val chosen = uiState.value.proxies.firstOrNull { it.id == id }
+        if (chosen != null && chosen.mode == ProxyMode.STICKY.name && chosen.isUsed) {
+          toastMessage.value = "Sticky proxy already Used — pick an unused Sticky or Rotating proxy"
+          return@launch
+        }
+      }
       val activated = repository.setActiveProxy(id)
       ProxyManager.applyWebViewProxy(activated) {}
       if (activated == null) {
         toastMessage.value = "Switched to Direct (No Proxy)"
       } else {
-        toastMessage.value = "Proxy live on all phones: ${activated.label}"
+        if (activated.mode == ProxyMode.STICKY.name) {
+          val phoneLabel = uiState.value.activePhone?.label ?: "Active Phone"
+          repository.markProxyAsUsed(activated.id, phoneLabel)
+          toastMessage.value = "Sticky proxy live & marked Used: ${activated.label}"
+        } else {
+          toastMessage.value = "Proxy live on all phones: ${activated.label}"
+        }
         testProxyInternal(activated, showToast = false)
       }
     }

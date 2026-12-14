@@ -14,8 +14,12 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.ProxyManager
 import com.example.data.model.AdStatus
 import com.example.data.model.AutomationPhoneSlot
@@ -553,6 +558,8 @@ private fun LiveWatchedPhoneCard(
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var envScriptHandler by remember { mutableStateOf<ScriptHandler?>(null) }
+  var pendingEnvInitJs by remember { mutableStateOf<String?>(null) }
   var isDestroyed by remember { mutableStateOf(false) }
   var rendererCrashed by remember { mutableStateOf(false) }
   var webViewGeneration by remember { mutableIntStateOf(0) }
@@ -561,6 +568,7 @@ private fun LiveWatchedPhoneCard(
   DisposableEffect(Unit) {
     onDispose {
       isDestroyed = true
+      runCatching { envScriptHandler?.remove() }
       mainHandler.removeCallbacksAndMessages(null)
     }
   }
@@ -570,12 +578,36 @@ private fun LiveWatchedPhoneCard(
     if (showLiveBrowser && wv != null && !rendererCrashed && !isDestroyed) {
       syncNetworkSet.clear()
       proxyAuthAttempts = 0
+      val env =
+        DeviceEnvironmentProfile.buildForPhone(
+          slot.phone,
+          slot.resolvedCountry.ifBlank { slot.proxy?.lastCountry },
+        )
+      val initJs = DeviceEnvironmentProfile.buildEnvironmentInitJs(env)
+      pendingEnvInitJs = initJs
+      runCatching { envScriptHandler?.remove() }
+      envScriptHandler =
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+          runCatching {
+            WebViewCompat.addDocumentStartJavaScript(wv, initJs, setOf("*"))
+          }.getOrNull()
+        } else {
+          null
+        }
       wv.settings.userAgentString = slot.phone.userAgent
-      val headers = mapOf("Accept-Language" to "${slot.phone.locale},en;q=0.9")
+      val headers =
+        mapOf(
+          "Accept-Language" to env.acceptLanguage,
+          "Sec-CH-UA-Mobile" to "?1",
+          "Sec-CH-UA-Platform" to if (env.isApple) "\"iOS\"" else "\"Android\"",
+        )
       ProxyManager.applyWebViewProxy(slot.proxy) {
         mainHandler.post {
           if (isDestroyed || webViewRef !== wv) return@post
           wv.clearCache(false)
+          wv.clearFormData()
+          wv.clearHistory()
+          runCatching { WebStorage.getInstance().deleteAllData() }
           CookieManager.getInstance().removeAllCookies {
             mainHandler.post {
               if (!isDestroyed && webViewRef === wv) {
@@ -628,8 +660,9 @@ private fun LiveWatchedPhoneCard(
             } else {
               "Direct IP"
             }
+          val tzSuffix = if (slot.timezoneId.isNotBlank()) " • ${slot.timezoneId}" else ""
           Text(
-            text = "$proxyText • ${formatSec(slot.remainingSec)} left • ${slot.scrollAction}",
+            text = "$proxyText$tzSuffix • ${formatSec(slot.remainingSec)} left • ${slot.scrollAction}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
@@ -695,12 +728,12 @@ private fun LiveWatchedPhoneCard(
                     settings.apply {
                       javaScriptEnabled = true
                       domStorageEnabled = true
-                      databaseEnabled = true
                       loadsImagesAutomatically = true
                       useWideViewPort = true
                       loadWithOverviewMode = true
                       javaScriptCanOpenWindowsAutomatically = false
                       setSupportMultipleWindows(false)
+                      setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
@@ -710,6 +743,9 @@ private fun LiveWatchedPhoneCard(
                       object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
+                          pendingEnvInitJs?.let { js ->
+                            runCatching { view?.evaluateJavascript(js, null) }
+                          }
                         }
 
                         override fun shouldInterceptRequest(
@@ -910,9 +946,10 @@ private fun AutomationSlotCard(
                 overflow = TextOverflow.Ellipsis,
               )
             }
+            val tzPart = if (slot.timezoneId.isNotBlank()) " • ${slot.timezoneId}" else ""
             Text(
               text =
-                "${slot.phone.osVersion} • ${slot.phone.viewportWidth}×${slot.phone.viewportHeight} • ${slot.phone.locale}",
+                "${slot.phone.osVersion} • ${slot.phone.viewportWidth}×${slot.phone.viewportHeight}$tzPart",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
