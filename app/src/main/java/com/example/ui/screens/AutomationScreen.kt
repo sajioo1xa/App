@@ -25,6 +25,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,23 +42,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,6 +70,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -100,9 +105,11 @@ import com.example.data.model.AutomationPhoneSlot
 import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
 import com.example.data.model.ProxyMode
+import com.example.data.model.ProxyProtocol
 import com.example.ui.MainUiState
 import com.example.ui.components.AdStatusBadge
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.SharedFlow
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -186,36 +193,38 @@ fun AutomationScreen(
     automationState.activeSlots.getOrNull(automationState.watchedSlotIndex)
       ?: automationState.activeSlots.firstOrNull()
 
+  val scrollState = rememberScrollState()
+
   Box(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
   ) {
-    LazyColumn(
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    Column(
       verticalArrangement = Arrangement.spacedBy(12.dp),
-      modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+      modifier =
+        Modifier.fillMaxSize()
+          .widthIn(max = 720.dp)
+          .verticalScroll(scrollState)
+          .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-      item {
-        Column {
-          Text(
-            text = "Multi-Phone Auto Runner",
-            style = MaterialTheme.typography.headlineSmall,
-          )
-          Text(
-            text =
-              "Run 5, 10, or 20 random phones simultaneously with different proxies, 1–3 min random scroll, and automatic phone rotation",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
+      Column {
+        Text(
+          text = "Multi-Phone Auto Runner",
+          style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(
+          text =
+            "Run 5, 10, or 20 random phones simultaneously with different proxies, 1–3 min random scroll, and automatic phone rotation",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
 
-      item {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-          shape = RoundedCornerShape(18.dp),
-        ) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(18.dp),
+      ) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -450,64 +459,56 @@ fun AutomationScreen(
             }
           }
         }
-      }
 
       if (automationState.isRunning || automationState.completedCount > 0) {
-        item {
-          AutomationStatsRow(automationState = automationState)
-        }
+        AutomationStatsRow(automationState = automationState)
       }
 
       if (automationState.isRunning && watchedSlot != null) {
-        item {
-          LiveWatchedPhoneCard(
-            slot = watchedSlot,
-            targetUrl = automationState.config.targetUrl,
-            expectedZoneKey = automationState.config.expectedZoneKey,
-            showLiveBrowser = showLiveBrowser,
-            scrollCommands = scrollCommands,
-            onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
-            onReportDomResult = onReportWatchedDomResult,
-            onReportPageLoaded = onReportWatchedPageLoaded,
-            onWebViewActiveChanged = onWatchedWebViewActiveChanged,
-            onReportPopunderResult = onReportWatchedPopunderResult,
-          )
-        }
+        LiveWatchedPhoneCard(
+          slot = watchedSlot,
+          targetUrl = automationState.config.targetUrl,
+          expectedZoneKey = automationState.config.expectedZoneKey,
+          showLiveBrowser = showLiveBrowser,
+          scrollCommands = scrollCommands,
+          onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
+          onReportDomResult = onReportWatchedDomResult,
+          onReportPageLoaded = onReportWatchedPageLoaded,
+          onWebViewActiveChanged = onWatchedWebViewActiveChanged,
+          onReportPopunderResult = onReportWatchedPopunderResult,
+        )
       }
 
       if (automationState.activeSlots.isNotEmpty()) {
-        item {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "Active Random Phones (${automationState.activeSlots.size})",
-              style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-              text = "Tap any phone to watch live",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Active Random Phones (${automationState.activeSlots.size})",
+            style = MaterialTheme.typography.titleMedium,
+          )
+          Text(
+            text = "Tap any phone to watch live",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        automationState.activeSlots.forEach { slot ->
+          key("${slot.slotIndex}_${slot.sessionId}") {
+            AutomationSlotCard(
+              slot = slot,
+              isWatched = slot.slotIndex == automationState.watchedSlotIndex,
+              isRunning = automationState.isRunning,
+              onWatchClick = { onWatchSlot(slot.slotIndex) },
             )
           }
         }
-
-        items(
-          items = automationState.activeSlots,
-          key = { "${it.slotIndex}_${it.sessionId}" },
-        ) { slot ->
-          AutomationSlotCard(
-            slot = slot,
-            isWatched = slot.slotIndex == automationState.watchedSlotIndex,
-            isRunning = automationState.isRunning,
-            onWatchClick = { onWatchSlot(slot.slotIndex) },
-          )
-        }
       }
 
-      item { Spacer(modifier = Modifier.height(72.dp)) }
+      Spacer(modifier = Modifier.height(72.dp))
     }
   }
 }
@@ -581,6 +582,12 @@ private fun LiveWatchedPhoneCard(
   var proxyAuthAttempts by remember { mutableIntStateOf(0) }
   var reportedInitialLoad by remember(slot.sessionId) { mutableStateOf(false) }
   var activeNavigationSiteUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
+  var currentLoadedUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
+  var pageProgress by remember(slot.sessionId) { mutableIntStateOf(0) }
+  var isLoading by remember(slot.sessionId) { mutableStateOf(true) }
+  var pageError by remember(slot.sessionId) { mutableStateOf<String?>(null) }
+  var bypassProxyForLiveView by remember(slot.sessionId) { mutableStateOf(false) }
+  var reloadNonce by remember(slot.sessionId) { mutableIntStateOf(0) }
   var automationClickGraceUntilMs by remember(slot.sessionId) { mutableLongStateOf(0L) }
   var awaitingPopunderResult by remember(slot.sessionId) { mutableStateOf(false) }
 
@@ -599,45 +606,65 @@ private fun LiveWatchedPhoneCard(
     }
   }
 
-  LaunchedEffect(webViewRef, slot.sessionId, showLiveBrowser) {
-    val wv = webViewRef
-    if (showLiveBrowser && wv != null && !rendererCrashed && !isDestroyed) {
-      syncNetworkSet.clear()
-      proxyAuthAttempts = 0
-      val env =
-        DeviceEnvironmentProfile.buildForPhone(
-          slot.phone,
-          slot.resolvedCountry.ifBlank { slot.proxy?.lastCountry },
-        )
-      val initJs = DeviceEnvironmentProfile.buildEnvironmentInitJs(env)
-      pendingEnvInitJs = initJs
-      runCatching { envScriptHandler?.remove() }
-      envScriptHandler =
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-          runCatching {
-            WebViewCompat.addDocumentStartJavaScript(wv, initJs, setOf("*"))
-          }.getOrNull()
-        } else {
-          null
-        }
-      wv.settings.userAgentString = slot.phone.userAgent
-      val headers = mapOf("Accept-Language" to env.acceptLanguage)
-      ProxyManager.applyWebViewProxy(slot.proxy) {
-        mainHandler.post {
-          if (isDestroyed || webViewRef !== wv) return@post
-          wv.clearCache(false)
-          wv.clearFormData()
-          wv.clearHistory()
-          runCatching { WebStorage.getInstance().deleteAllData() }
-          CookieManager.getInstance().removeAllCookies {
-            mainHandler.post {
-              if (!isDestroyed && webViewRef === wv) {
-                wv.loadUrl(targetUrl, headers)
-              }
-            }
+  fun startWebViewLoad(wv: WebView, forceDirect: Boolean) {
+    if (isDestroyed || rendererCrashed) return
+    syncNetworkSet.clear()
+    proxyAuthAttempts = 0
+    pageError = null
+    isLoading = true
+    pageProgress = 10
+    currentLoadedUrl = targetUrl
+    activeNavigationSiteUrl = targetUrl
+
+    val env =
+      DeviceEnvironmentProfile.buildForPhone(
+        slot.phone,
+        if (forceDirect) null else slot.resolvedCountry.ifBlank { slot.proxy?.lastCountry },
+      )
+    val initJs = DeviceEnvironmentProfile.buildEnvironmentInitJs(env)
+    pendingEnvInitJs = initJs
+    runCatching { envScriptHandler?.remove() }
+    envScriptHandler =
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        runCatching {
+          WebViewCompat.addDocumentStartJavaScript(wv, initJs, setOf("*"))
+        }.getOrNull()
+      } else {
+        null
+      }
+    wv.settings.userAgentString = slot.phone.userAgent
+    val headers = mapOf("Accept-Language" to env.acceptLanguage)
+    val effectiveProxy = if (forceDirect) null else slot.proxy
+
+    ProxyManager.applyWebViewProxy(effectiveProxy) {
+      mainHandler.post {
+        if (isDestroyed || webViewRef !== wv) return@post
+        wv.clearCache(false)
+        wv.clearFormData()
+        wv.clearHistory()
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        val loadDispatched = AtomicBoolean(false)
+        val dispatchLoad = Runnable {
+          if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
+            wv.loadUrl(targetUrl, headers)
           }
         }
+        mainHandler.postDelayed(dispatchLoad, 250L)
+        runCatching {
+          CookieManager.getInstance().removeAllCookies {
+            mainHandler.post(dispatchLoad)
+          }
+        }.onFailure {
+          mainHandler.post(dispatchLoad)
+        }
       }
+    }
+  }
+
+  LaunchedEffect(webViewRef, slot.sessionId, targetUrl, showLiveBrowser, bypassProxyForLiveView, reloadNonce) {
+    val wv = webViewRef
+    if (showLiveBrowser && wv != null && !rendererCrashed && !isDestroyed) {
+      startWebViewLoad(wv, forceDirect = bypassProxyForLiveView)
     }
   }
 
@@ -773,13 +800,96 @@ private fun LiveWatchedPhoneCard(
       }
 
       if (showLiveBrowser) {
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (slot.proxy != null &&
+          slot.proxy.protocol == ProxyProtocol.SOCKS5.name &&
+          slot.proxy.username.isNotBlank() &&
+          !bypassProxyForLiveView
+        ) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "SOCKS5 auth proxies don't load in WebView. Use HTTP proxy or tap Load Direct.",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedButton(
+                onClick = { bypassProxyForLiveView = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              ) {
+                Text("Load Direct", style = MaterialTheme.typography.labelSmall)
+              }
+            }
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Public,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = currentLoadedUrl,
+              style = MaterialTheme.typography.labelSmall,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(
+              onClick = { reloadNonce++ },
+              modifier = Modifier.size(28.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Reload live screen",
+                modifier = Modifier.size(16.dp),
+              )
+            }
+          }
+        }
+
+        if (isLoading) {
+          LinearProgressIndicator(
+            progress = { (pageProgress / 100f).coerceIn(0.08f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(3.dp),
+          )
+        } else {
+          Spacer(modifier = Modifier.height(3.dp))
+        }
+
         Box(
           modifier =
             Modifier.fillMaxWidth()
-              .height(270.dp)
-              .clip(RoundedCornerShape(12.dp))
-              .background(MaterialTheme.colorScheme.surfaceVariant),
+              .height(340.dp)
+              .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+              .background(MaterialTheme.colorScheme.surface),
         ) {
           if (rendererCrashed) {
             Column(
@@ -804,6 +914,9 @@ private fun LiveWatchedPhoneCard(
                 factory = { ctx ->
                   isDestroyed = false
                   WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     layoutParams =
                       ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -818,8 +931,11 @@ private fun LiveWatchedPhoneCard(
                       databaseEnabled = true
                       allowContentAccess = true
                       loadsImagesAutomatically = true
+                      mediaPlaybackRequiresUserGesture = false
                       useWideViewPort = true
                       loadWithOverviewMode = true
+                      builtInZoomControls = true
+                      displayZoomControls = false
                       javaScriptCanOpenWindowsAutomatically = true
                       setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
@@ -872,9 +988,14 @@ private fun LiveWatchedPhoneCard(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
-                          if (!url.isNullOrBlank() && url.startsWith("http", ignoreCase = true)) {
-                            activeNavigationSiteUrl = url
+                          if (!url.isNullOrBlank()) {
+                            currentLoadedUrl = url
+                            if (url.startsWith("http", ignoreCase = true)) {
+                              activeNavigationSiteUrl = url
+                            }
                           }
+                          isLoading = true
+                          pageError = null
                           pendingEnvInitJs?.let { js ->
                             runCatching { view?.evaluateJavascript(js, null) }
                           }
@@ -895,6 +1016,11 @@ private fun LiveWatchedPhoneCard(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                           super.onPageFinished(view, url)
+                          isLoading = false
+                          pageProgress = 100
+                          if (!url.isNullOrBlank()) {
+                            currentLoadedUrl = url
+                          }
                           CookieManager.getInstance().flush()
                           val activeSessionId = slot.sessionId
                           if (!reportedInitialLoad &&
@@ -933,7 +1059,7 @@ private fun LiveWatchedPhoneCard(
                                         "WebView live: ${parsed?.visibleAdIframes ?: 0} frames, ${syncNetworkSet.size} requests"
                                       AdStatus.PARTIAL ->
                                         "Scripts active (${syncNetworkSet.size} hits)"
-                                      else -> "No Adsterra tags detected"
+                                      else -> "Website loaded (No Adsterra tags)"
                                     }
                                   onReportDomResult(activeSessionId, status, hits, msg)
                                 }
@@ -949,6 +1075,10 @@ private fun LiveWatchedPhoneCard(
                           error: WebResourceError?,
                         ) {
                           super.onReceivedError(view, request, error)
+                          if (request?.isForMainFrame == true && error?.errorCode != -3) {
+                            isLoading = false
+                            pageError = error?.description?.toString() ?: "Failed to load website"
+                          }
                         }
 
                         override fun onReceivedHttpAuthRequest(
@@ -957,7 +1087,7 @@ private fun LiveWatchedPhoneCard(
                           host: String?,
                           realm: String?,
                         ) {
-                          val proxy = slot.proxy
+                          val proxy = if (bypassProxyForLiveView) null else slot.proxy
                           if (proxy != null && proxy.username.isNotBlank() && proxyAuthAttempts < 2) {
                             proxyAuthAttempts++
                             handler?.proceed(proxy.username, proxy.password)
@@ -974,6 +1104,7 @@ private fun LiveWatchedPhoneCard(
                           webViewRef = null
                           (view?.parent as? ViewGroup)?.removeView(view)
                           mainHandler.post { runCatching { view?.destroy() } }
+                          isLoading = false
                           rendererCrashed = true
                           return true
                         }
@@ -981,6 +1112,12 @@ private fun LiveWatchedPhoneCard(
 
                     webChromeClient =
                       object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                          pageProgress = newProgress
+                          if (newProgress >= 100) {
+                            isLoading = false
+                          }
+                        }
                         override fun onCreateWindow(
                           view: WebView?,
                           isDialog: Boolean,
@@ -1095,6 +1232,49 @@ private fun LiveWatchedPhoneCard(
                 },
                 modifier = Modifier.fillMaxSize().testTag("automation_live_webview"),
               )
+            }
+
+            if (pageError != null) {
+              Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                modifier = Modifier.fillMaxSize(),
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxSize().padding(16.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(32.dp),
+                  )
+                  Spacer(modifier = Modifier.height(6.dp))
+                  Text(
+                    text = pageError ?: "Failed to load website",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                  Spacer(modifier = Modifier.height(10.dp))
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                      onClick = { reloadNonce++ },
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                      Text("Retry", style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (slot.proxy != null && !bypassProxyForLiveView) {
+                      OutlinedButton(
+                        onClick = { bypassProxyForLiveView = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                      ) {
+                        Text("Load Without Proxy", style = MaterialTheme.typography.labelMedium)
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }

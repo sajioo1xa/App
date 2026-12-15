@@ -113,6 +113,7 @@ import com.example.data.model.ProxyProtocol
 import com.example.ui.components.AdStatusBadge
 import com.example.ui.components.statusColors
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -362,12 +363,19 @@ fun InspectorScreen(
           wv.clearFormData()
           wv.clearHistory()
           runCatching { WebStorage.getInstance().deleteAllData() }
-          CookieManager.getInstance().removeAllCookies {
-            mainHandler.post {
-              if (!isDestroyed && webViewRef === wv) {
-                wv.loadUrl(urlToLoad, headers)
-              }
+          val loadDispatched = AtomicBoolean(false)
+          val dispatchLoad = Runnable {
+            if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
+              wv.loadUrl(urlToLoad, headers)
             }
+          }
+          mainHandler.postDelayed(dispatchLoad, 250L)
+          runCatching {
+            CookieManager.getInstance().removeAllCookies {
+              mainHandler.post(dispatchLoad)
+            }
+          }.onFailure {
+            mainHandler.post(dispatchLoad)
           }
         } else {
           wv.loadUrl(urlToLoad, headers)
@@ -716,9 +724,7 @@ fun InspectorScreen(
         }
 
         Box(
-          modifier =
-            Modifier.fillMaxSize()
-              .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)),
+          modifier = Modifier.fillMaxSize(),
         ) {
           if (rendererCrashed) {
             Column(
@@ -777,6 +783,9 @@ fun InspectorScreen(
                 factory = { ctx ->
                   isDestroyed = false
                   WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     layoutParams =
                       ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
