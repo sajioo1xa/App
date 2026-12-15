@@ -572,6 +572,14 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     automationController.notifyWatchedWebViewActive(active)
   }
 
+  fun reportWatchedPopunderResult(
+    sessionId: Long,
+    actionText: String,
+    openedUrl: String,
+  ) {
+    automationController.updateWatchedPopunderResult(sessionId, actionText, openedUrl)
+  }
+
   fun clearLogs() {
     viewModelScope.launch {
       repository.clearLogs()

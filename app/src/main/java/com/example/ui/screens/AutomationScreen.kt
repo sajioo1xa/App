@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -129,6 +131,7 @@ fun AutomationScreen(
   ) -> Unit,
   onReportWatchedPageLoaded: (Long) -> Unit = {},
   onWatchedWebViewActiveChanged: (Boolean) -> Unit = {},
+  onReportWatchedPopunderResult: (sessionId: Long, actionText: String, openedUrl: String) -> Unit = { _, _, _ -> },
   onNavigateToProxies: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -466,6 +469,7 @@ fun AutomationScreen(
             onReportDomResult = onReportWatchedDomResult,
             onReportPageLoaded = onReportWatchedPageLoaded,
             onWebViewActiveChanged = onWatchedWebViewActiveChanged,
+            onReportPopunderResult = onReportWatchedPopunderResult,
           )
         }
       }
@@ -563,6 +567,7 @@ private fun LiveWatchedPhoneCard(
   onReportDomResult: (Long, AdStatus, Int, String) -> Unit,
   onReportPageLoaded: (Long) -> Unit,
   onWebViewActiveChanged: (Boolean) -> Unit,
+  onReportPopunderResult: (Long, String, String) -> Unit,
 ) {
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
@@ -576,6 +581,7 @@ private fun LiveWatchedPhoneCard(
   var reportedInitialLoad by remember(slot.sessionId) { mutableStateOf(false) }
   var activeNavigationSiteUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
   var automationClickGraceUntilMs by remember(slot.sessionId) { mutableLongStateOf(0L) }
+  var awaitingPopunderResult by remember(slot.sessionId) { mutableStateOf(false) }
 
   DisposableEffect(showLiveBrowser) {
     onWebViewActiveChanged(showLiveBrowser)
@@ -645,20 +651,68 @@ private fun LiveWatchedPhoneCard(
       if (cmd.sessionId == slot.sessionId && !isDestroyed && !rendererCrashed) {
         runCatching {
           if (cmd.clickSiteLink) {
-            automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
             wv.evaluateJavascript(
-              WebNavigationGuard.buildRandomWebsiteAndAdClickJs()
+              WebNavigationGuard.buildPopunderTargetFinderJs()
             ) { raw ->
-              val cleaned = raw?.trim()?.trim('"').orEmpty()
-              if ((cleaned == "NONE" || cleaned == "ERROR" || cleaned.isBlank()) &&
-                cmd.articleFallbackUrl.startsWith("http", ignoreCase = true) &&
-                !isDestroyed &&
-                webViewRef === wv
-              ) {
-                automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
-                activeNavigationSiteUrl = cmd.articleFallbackUrl
-                wv.loadUrl(cmd.articleFallbackUrl)
+              if (isDestroyed || webViewRef !== wv) return@evaluateJavascript
+              val target = WebNavigationGuard.parsePopunderTargetResult(raw)
+              if (target == null || target.type == "NO_SAFE_SPOT") {
+                onReportPopunderResult(
+                  slot.sessionId,
+                  target?.description ?: "Skipped non-ad links (no Popunder spot)",
+                  "",
+                )
+                return@evaluateJavascript
               }
+              val tapX =
+                if (wv.width > 0) (wv.width * target.nx).coerceIn(8f, (wv.width - 8).toFloat())
+                else 120f
+              val tapY =
+                if (wv.height > 0) (wv.height * target.ny).coerceIn(8f, (wv.height - 8).toFloat())
+                else 180f
+              automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
+              awaitingPopunderResult = true
+              onReportPopunderResult(slot.sessionId, "Tapped: ${target.description}", "")
+
+              val downTime = SystemClock.uptimeMillis()
+              val downEvent =
+                MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, tapX, tapY, 0)
+              wv.dispatchTouchEvent(downEvent)
+              downEvent.recycle()
+
+              mainHandler.postDelayed(
+                {
+                  if (!isDestroyed && webViewRef === wv) {
+                    val upEvent =
+                      MotionEvent.obtain(
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_UP,
+                        tapX,
+                        tapY,
+                        0,
+                      )
+                    wv.dispatchTouchEvent(upEvent)
+                    upEvent.recycle()
+                  }
+                },
+                45L,
+              )
+
+              val capturedSession = slot.sessionId
+              mainHandler.postDelayed(
+                {
+                  if (!isDestroyed && awaitingPopunderResult && slot.sessionId == capturedSession) {
+                    awaitingPopunderResult = false
+                    onReportPopunderResult(
+                      capturedSession,
+                      "${target.description} -> No Popunder opened",
+                      "",
+                    )
+                  }
+                },
+                3_500L,
+              )
             }
           } else {
             wv.evaluateJavascript(
@@ -806,6 +860,19 @@ private fun LiveWatchedPhoneCard(
                               automationClickGraceUntilMs = now + 10_000L
                             }
                             activeNavigationSiteUrl = navUrl
+                            if (awaitingPopunderResult) {
+                              awaitingPopunderResult = false
+                              val shortUrl =
+                                navUrl.removePrefix("https://").removePrefix("http://").take(34)
+                              val isAdRedirect =
+                                AdsterraDetector.isAdsterraUrl(navUrl, expectedZoneKey) ||
+                                  WebNavigationGuard.isPopunderOrAdUrl(navUrl) ||
+                                  !WebNavigationGuard.isSameSite(navUrl, targetUrl)
+                              val label =
+                                if (isAdRedirect) "Popunder opened: $shortUrl"
+                                else "Other link opened: $shortUrl"
+                              onReportPopunderResult(slot.sessionId, label, navUrl)
+                            }
                           }
                           return blocked
                         }
@@ -976,6 +1043,19 @@ private fun LiveWatchedPhoneCard(
                                         if (!isDestroyed && webViewRef === view) {
                                           automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
                                           activeNavigationSiteUrl = candidate
+                                          if (awaitingPopunderResult) {
+                                            awaitingPopunderResult = false
+                                            val shortUrl =
+                                              candidate
+                                                .removePrefix("https://")
+                                                .removePrefix("http://")
+                                                .take(34)
+                                            onReportPopunderResult(
+                                              slot.sessionId,
+                                              "Popunder opened: $shortUrl",
+                                              candidate,
+                                            )
+                                          }
                                           view.loadUrl(candidate)
                                         }
                                       }
@@ -1210,7 +1290,7 @@ private fun AutomationSlotCard(
             shape = CircleShape,
           ) {
             Text(
-              text = if (slot.clickedSitePageUrl.isNotBlank()) "Site Visited" else "Site Click",
+              text = if (slot.clickedSitePageUrl.isNotBlank()) "Popunder Opened" else "Popunder Test",
               style = MaterialTheme.typography.labelSmall,
               color =
                 if (slot.clickedSitePageUrl.isNotBlank()) {

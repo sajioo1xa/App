@@ -97,6 +97,27 @@ class AutomationController(
     liveWatchedWebViewActive = active
   }
 
+  fun updateWatchedPopunderResult(
+    sessionId: Long,
+    actionText: String,
+    openedUrl: String,
+  ) {
+    _state.update { current ->
+      val updated =
+        current.activeSlots.map { slot ->
+          if (slot.sessionId == sessionId) {
+            slot.copy(
+              scrollAction = actionText.ifBlank { slot.scrollAction },
+              clickedSitePageUrl = openedUrl.ifBlank { slot.clickedSitePageUrl },
+            )
+          } else {
+            slot
+          }
+        }
+      current.copy(activeSlots = updated)
+    }
+  }
+
   fun start(
     scope: CoroutineScope,
     config: AutomationConfig,
@@ -121,7 +142,7 @@ class AutomationController(
     sessionCycleUsedProxyIds.clear()
     watchedPageLoadedSessions.clear()
     openedOrdinalCounter.set(0L)
-    siteClickCycleOffset = Random.nextInt(5)
+    siteClickCycleOffset = Random.nextInt(minOf(5, cleanConfig.concurrentCount))
     val proxies = proxiesProvider()
     val initialSlots = mutableListOf<AutomationPhoneSlot>()
     val usedPhoneIds = mutableSetOf<Long>()
@@ -184,12 +205,13 @@ class AutomationController(
     }
 
     masterRunning = true
+    val initialWatchedIdx = initialSlots.indexOfFirst { it.willClickSiteLink }.coerceAtLeast(0)
     _state.value =
       AutomationState(
         isRunning = true,
         config = cleanConfig,
         activeSlots = initialSlots,
-        watchedSlotIndex = 0,
+        watchedSlotIndex = initialWatchedIdx,
         completedCount = 0,
         totalOpenedPhones = initialSlots.size,
         lastCompletedSummary = null,
@@ -274,7 +296,7 @@ class AutomationController(
             proxy = currentProxy,
           )
         if (!masterRunning) return@launch
-        discoveredInternalLinks = scanResult.allClickableLinks.ifEmpty { scanResult.internalLinks }
+        discoveredInternalLinks = scanResult.popunderAdLinks
         scanLoadedElapsedSec.compareAndSet(-1, elapsedSnapshot.get())
         val hits =
           scanResult.matchedScripts.size +
@@ -342,7 +364,7 @@ class AutomationController(
           elapsed >= targetArticleClickSec
         ) {
           didClickSiteLink = true
-          val chosenLinkUrl = pickRandomClickableLink(discoveredInternalLinks)
+          val chosenAdLinkUrl = pickRandomClickableLink(discoveredInternalLinks)
           if (_state.value.watchedSlotIndex == slotIndex) {
             _scrollCommands.tryEmit(
               AutomationScrollCommand(
@@ -350,18 +372,18 @@ class AutomationController(
                 deltaY = 0,
                 targetPercent = currentScroll,
                 clickSiteLink = true,
-                articleFallbackUrl = chosenLinkUrl.orEmpty(),
+                articleFallbackUrl = "",
               )
             )
-          }
-          if (chosenLinkUrl != null) {
-            clickedPageUrlUpdate = chosenLinkUrl
+            newAction = "Testing Popunder tap…"
+          } else if (chosenAdLinkUrl != null) {
+            clickedPageUrlUpdate = chosenAdLinkUrl
             val shortPath =
-              chosenLinkUrl.removePrefix("https://").removePrefix("http://").take(30)
-            newAction = "Clicked link: $shortPath"
+              chosenAdLinkUrl.removePrefix("https://").removePrefix("http://").take(30)
+            newAction = "Popunder/Ad hit: $shortPath"
             scope.launch(Dispatchers.IO) {
               AdsterraDetector.quickScanWebsite(
-                rawUrl = chosenLinkUrl,
+                rawUrl = chosenAdLinkUrl,
                 userAgent = currentPhone.userAgent,
                 locale = currentPhone.locale,
                 expectedZoneKey = config.expectedZoneKey,
@@ -369,7 +391,7 @@ class AutomationController(
               )
             }
           } else {
-            newAction = "Clicked random website link…"
+            newAction = "Popunder JS ready (watch live to tap)"
           }
         } else if (config.autoScroll && elapsed >= nextScrollTick) {
           nextScrollTick = elapsed + Random.nextInt(4, 9)

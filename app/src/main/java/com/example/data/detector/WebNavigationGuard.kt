@@ -2,6 +2,13 @@ package com.example.data.detector
 
 import java.net.URI
 
+data class PopunderTapTarget(
+  val type: String,
+  val nx: Float,
+  val ny: Float,
+  val description: String,
+)
+
 object WebNavigationGuard {
 
   fun extractHost(url: String): String {
@@ -322,5 +329,229 @@ object WebNavigationGuard {
         }
       })();
     """.trimIndent()
+  }
+
+  private val POPUNDER_AD_KEYWORDS =
+    listOf(
+      "adsterra",
+      "effectivegatecpm",
+      "highperformanceformat",
+      "profitableratecpm",
+      "topcreativeformat",
+      "gatecpm",
+      "popunder",
+      "popads",
+      "popcash",
+      "hilltopads",
+      "propeller",
+      "monetag",
+      "adcash",
+      "exoclick",
+      "clickadu",
+      "admaven",
+      "smartlink",
+      "directlink",
+      "outclick",
+    )
+
+  fun isPopunderOrAdUrl(url: String, attrs: String = ""): Boolean {
+    val lowUrl = url.lowercase()
+    val lowAttrs = attrs.lowercase()
+    if (AdsterraDetector.isAdsterraUrl(url)) return true
+    if (POPUNDER_AD_KEYWORDS.any { lowUrl.contains(it) || lowAttrs.contains(it) }) return true
+    if (lowAttrs.contains("sponsored") || lowAttrs.contains("popunder")) return true
+    return false
+  }
+
+  fun extractPopunderAndAdLinksFromHtml(html: String, baseUrl: String): List<String> {
+    if (html.isBlank() || baseUrl.isBlank()) return emptyList()
+    val baseUri = runCatching { URI(AdsterraDetector.normalizeUrl(baseUrl)) }.getOrNull() ?: return emptyList()
+    val cleanBase = baseUri.toString().trimEnd('/')
+    val results = LinkedHashSet<String>()
+
+    ANCHOR_HREF_REGEX.findAll(html).forEach { match ->
+      if (results.size >= 25) return@forEach
+      val attrs = (match.groupValues[1] + " " + match.groupValues[3]).lowercase()
+      val rawHref = match.groupValues[2].trim()
+      if (rawHref.isEmpty() ||
+        rawHref.startsWith("javascript:", ignoreCase = true) ||
+        rawHref.startsWith("mailto:", ignoreCase = true) ||
+        rawHref.startsWith("tel:", ignoreCase = true)
+      ) {
+        return@forEach
+      }
+      val resolved = runCatching { baseUri.resolve(rawHref).toString() }.getOrNull() ?: return@forEach
+      val cleanResolved = resolved.substringBefore("#").trimEnd('/')
+      val lower = cleanResolved.lowercase()
+      if (!lower.startsWith("http://") && !lower.startsWith("https://")) return@forEach
+      if (cleanResolved.equals(cleanBase, ignoreCase = true)) return@forEach
+      if (IGNORED_EXTENSIONS.any { lower.substringBefore("?").endsWith(it) }) return@forEach
+
+      val externalBlank = !isSameSite(cleanResolved, baseUrl) && attrs.contains("_blank")
+      if (isPopunderOrAdUrl(cleanResolved, attrs) || externalBlank) {
+        results.add(cleanResolved)
+      }
+    }
+
+    return results.toList()
+  }
+
+  fun buildPopunderTargetFinderJs(): String {
+    return """
+      (function() {
+        try {
+          var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+          var vh = window.innerHeight || document.documentElement.clientHeight || 640;
+          var adKeywords = ['effectivegatecpm','highperformanceformat','profitableratecpm','topcreativeformat','gatecpm','adsterra','popunder','popads','popcash','hilltopads','propeller','monetag','adcash','exoclick','clickadu','admaven','smartlink','directlink'];
+          var clampNorm = function(val) {
+            return Math.max(0.06, Math.min(0.94, val));
+          };
+          var inViewport = function(rect) {
+            if (!rect || rect.width < 12 || rect.height < 12) return false;
+            return rect.right > 0 && rect.bottom > 0 && rect.left < vw && rect.top < vh;
+          };
+
+          // 1. Check for high-z-index popunder overlay shields
+          var allEls = Array.prototype.slice.call(document.querySelectorAll('div, a, span, ins'));
+          for (var i = 0; i < allEls.length; i++) {
+            var el = allEls[i];
+            if (el.closest('nav, header, footer')) continue;
+            var st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') continue;
+            var z = parseInt(st.zIndex, 10);
+            var isOverlayPos = (st.position === 'fixed' || st.position === 'absolute');
+            var rect = el.getBoundingClientRect();
+            if (isOverlayPos && !isNaN(z) && z >= 10 && rect.width >= 100 && rect.height >= 100 && inViewport(rect)) {
+              var cx = Math.max(8, Math.min(vw - 8, (Math.max(0, rect.left) + Math.min(vw, rect.right)) / 2));
+              var cy = Math.max(8, Math.min(vh - 8, (Math.max(0, rect.top) + Math.min(vh, rect.bottom)) / 2));
+              return JSON.stringify({
+                type: 'POPUNDER_OVERLAY',
+                nx: clampNorm(cx / vw),
+                ny: clampNorm(cy / vh),
+                desc: 'Popunder overlay (' + el.tagName + ' z=' + z + ')'
+              });
+            }
+          }
+
+          // 2. Check for explicit visible popunder / ad links (never privacy/contact/articles)
+          var links = Array.prototype.slice.call(document.querySelectorAll('a[href], [id*="container-"], ins'));
+          var adHits = [];
+          for (var j = 0; j < links.length; j++) {
+            var item = links[j];
+            var st2 = window.getComputedStyle(item);
+            if (!st2 || st2.display === 'none' || st2.visibility === 'hidden') continue;
+            var rect2 = item.getBoundingClientRect();
+            if (!inViewport(rect2)) continue;
+            var href = (item.getAttribute('href') || '').toLowerCase();
+            var idCls = ((item.id || '') + ' ' + (item.className || '') + ' ' + (item.getAttribute('rel') || '')).toLowerCase();
+            var isAd = false;
+            for (var k = 0; k < adKeywords.length; k++) {
+              if (href.indexOf(adKeywords[k]) !== -1 || idCls.indexOf(adKeywords[k]) !== -1) {
+                isAd = true;
+                break;
+              }
+            }
+            if (!isAd && item.tagName === 'A' && (item.getAttribute('rel') || '').toLowerCase().indexOf('sponsored') !== -1) {
+              isAd = true;
+            }
+            if (!isAd && item.id && item.id.toLowerCase().indexOf('container-') !== -1) {
+              isAd = true;
+            }
+            if (isAd) {
+              var ax = Math.max(8, Math.min(vw - 8, (Math.max(0, rect2.left) + Math.min(vw, rect2.right)) / 2));
+              var ay = Math.max(8, Math.min(vh - 8, (Math.max(0, rect2.top) + Math.min(vh, rect2.bottom)) / 2));
+              adHits.push({
+                type: 'POPUNDER_AD_LINK',
+                nx: clampNorm(ax / vw),
+                ny: clampNorm(ay / vh),
+                desc: 'Popunder/Ad target (' + (href ? href.slice(0, 42) : item.id || item.tagName) + ')'
+              });
+            }
+          }
+          if (adHits.length > 0) {
+            return JSON.stringify(adHits[Math.floor(Math.random() * adHits.length)]);
+          }
+
+          // 3. Standard JS Popunder triggers on document/window: pick a safe non-link surface so articles/privacy/contact are never clicked
+          var samplePoints = [
+            [0.50, 0.45], [0.32, 0.42], [0.68, 0.42],
+            [0.50, 0.62], [0.22, 0.55], [0.78, 0.55],
+            [0.08, 0.50], [0.92, 0.50], [0.50, 0.25]
+          ];
+          for (var p = 0; p < samplePoints.length; p++) {
+            var sx = vw * samplePoints[p][0];
+            var sy = vh * samplePoints[p][1];
+            var hit = document.elementFromPoint(sx, sy);
+            if (!hit) continue;
+            if (hit.closest('a[href], button, input, select, textarea, label, nav, header, footer')) continue;
+            return JSON.stringify({
+              type: 'POPUNDER_SURFACE_TAP',
+              nx: samplePoints[p][0],
+              ny: samplePoints[p][1],
+              desc: 'Popunder trigger tap (' + hit.tagName + ')'
+            });
+          }
+
+          return JSON.stringify({
+            type: 'NO_SAFE_SPOT',
+            nx: 0.08,
+            ny: 0.50,
+            desc: 'Skipped non-ad links (no blank popunder spot)'
+          });
+        } catch (err) {
+          return JSON.stringify({ error: String(err) });
+        }
+      })();
+    """.trimIndent()
+  }
+
+  private val JSON_STRING_FIELD =
+    { key: String ->
+      Regex(""""$key"\s*:\s*"((?:\\.|[^"\\])*)"""")
+    }
+
+  private val JSON_NUMBER_FIELD =
+    { key: String ->
+      Regex(""""$key"\s*:\s*(-?\d+(?:\.\d+)?)""")
+    }
+
+  fun parsePopunderTargetResult(rawResult: String?): PopunderTapTarget? {
+    if (rawResult.isNullOrBlank() || rawResult == "null") return null
+    return try {
+      val trimmed = rawResult.trim()
+      val unwrapped =
+        if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
+          trimmed
+            .substring(1, trimmed.length - 1)
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+        } else {
+          trimmed
+        }
+      if (unwrapped.contains("\"error\"")) return null
+      val type = JSON_STRING_FIELD("type").find(unwrapped)?.groupValues?.getOrNull(1).orEmpty()
+      if (type.isBlank()) return null
+      val nx =
+        JSON_NUMBER_FIELD("nx")
+          .find(unwrapped)
+          ?.groupValues
+          ?.getOrNull(1)
+          ?.toFloatOrNull()
+          ?.coerceIn(0.05f, 0.95f) ?: 0.5f
+      val ny =
+        JSON_NUMBER_FIELD("ny")
+          .find(unwrapped)
+          ?.groupValues
+          ?.getOrNull(1)
+          ?.toFloatOrNull()
+          ?.coerceIn(0.05f, 0.95f) ?: 0.45f
+      val desc =
+        JSON_STRING_FIELD("desc").find(unwrapped)?.groupValues?.getOrNull(1).orEmpty().ifBlank {
+          type
+        }
+      PopunderTapTarget(type = type, nx = nx, ny = ny, description = desc)
+    } catch (_: Exception) {
+      null
+    }
   }
 }

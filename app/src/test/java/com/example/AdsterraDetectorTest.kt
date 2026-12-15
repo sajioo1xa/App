@@ -649,4 +649,39 @@ class AdsterraDetectorTest {
     assertTrue(pickedSet.contains("https://mysite.com/privacy-policy"))
     assertTrue(pickedSet.contains("https://www.effectivegatecpm.com/ad123"))
   }
+
+  @Test
+  fun webNavigationGuard_extractPopunderAndAdLinksExcludesArticlesAndUtilityLinks() {
+    val html =
+      """
+      <html><body>
+        <a href="/post-1">Article 1</a>
+        <a href="/privacy-policy">Privacy</a>
+        <a href="/contact">Contact</a>
+        <a href="https://www.effectivegatecpm.com/pop123" target="_blank">Popunder Ad</a>
+        <a href="/go/offer" rel="sponsored">Sponsored Link</a>
+        <a href="https://partner-offer.xyz/deal" target="_blank">External Pop</a>
+        <a href="https://mysite.com/about" target="_blank">Internal About</a>
+      </body></html>
+      """.trimIndent()
+
+    val adLinks = WebNavigationGuard.extractPopunderAndAdLinksFromHtml(html, "https://mysite.com")
+    assertEquals(
+      listOf(
+        "https://www.effectivegatecpm.com/pop123",
+        "https://mysite.com/go/offer",
+        "https://partner-offer.xyz/deal",
+      ),
+      adLinks,
+    )
+
+    val parsed =
+      WebNavigationGuard.parsePopunderTargetResult(
+        "\"{\\\"type\\\":\\\"POPUNDER_OVERLAY\\\",\\\"nx\\\":0.48,\\\"ny\\\":0.52,\\\"desc\\\":\\\"Popunder overlay (DIV z=999)\\\"}\""
+      )
+    assertNotNull(parsed)
+    assertEquals("POPUNDER_OVERLAY", parsed!!.type)
+    assertEquals(0.48f, parsed.nx, 0.001f)
+    assertEquals(0.52f, parsed.ny, 0.001f)
+  }
 }

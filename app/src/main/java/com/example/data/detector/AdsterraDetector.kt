@@ -20,6 +20,7 @@ data class AdScanResult(
   val details: String,
   val internalLinks: List<String> = emptyList(),
   val allClickableLinks: List<String> = emptyList(),
+  val popunderAdLinks: List<String> = emptyList(),
 )
 
 data class LiveDomReport(
@@ -260,6 +261,7 @@ object AdsterraDetector {
 
           val internalLinks = WebNavigationGuard.extractSafeInternalLinksFromHtml(html, url)
           val allClickableLinks = WebNavigationGuard.extractRandomAutomationLinksFromHtml(html, url)
+          val popunderAdLinks = WebNavigationGuard.extractPopunderAndAdLinksFromHtml(html, url)
 
           AdScanResult(
             status = status,
@@ -273,6 +275,7 @@ object AdsterraDetector {
             details = details,
             internalLinks = internalLinks,
             allClickableLinks = allClickableLinks,
+            popunderAdLinks = popunderAdLinks,
           )
         }
       } catch (e: Exception) {
