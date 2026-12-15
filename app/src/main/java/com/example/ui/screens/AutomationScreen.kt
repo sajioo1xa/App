@@ -266,6 +266,7 @@ fun AutomationScreen(
                 targetUrl = it
                 selectedWebsiteId = null
                 targetName = ""
+                targetZoneKey = ""
               },
               enabled = !automationState.isRunning,
               singleLine = true,
@@ -620,12 +621,7 @@ private fun LiveWatchedPhoneCard(
           null
         }
       wv.settings.userAgentString = slot.phone.userAgent
-      val headers =
-        mapOf(
-          "Accept-Language" to env.acceptLanguage,
-          "Sec-CH-UA-Mobile" to "?1",
-          "Sec-CH-UA-Platform" to if (env.isApple) "\"iOS\"" else "\"Android\"",
-        )
+      val headers = mapOf("Accept-Language" to env.acceptLanguage)
       ProxyManager.applyWebViewProxy(slot.proxy) {
         mainHandler.post {
           if (isDestroyed || webViewRef !== wv) return@post
@@ -824,7 +820,7 @@ private fun LiveWatchedPhoneCard(
                       loadsImagesAutomatically = true
                       useWideViewPort = true
                       loadWithOverviewMode = true
-                      javaScriptCanOpenWindowsAutomatically = false
+                      javaScriptCanOpenWindowsAutomatically = true
                       setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -847,20 +843,17 @@ private fun LiveWatchedPhoneCard(
                             WebNavigationGuard.shouldBlockMainFrameNavigation(
                               targetUrl = navUrl,
                               siteUrl = activeNavigationSiteUrl,
-                              stayOnSite = true,
+                              stayOnSite = false,
                               hasUserGesture = hasUserClick,
                               withinUserNavigationWindow = inClickWindow,
                               expectedZoneKey = expectedZoneKey,
                             )
-                          if (!blocked &&
-                            (hasUserClick || inClickWindow) &&
-                            navUrl.startsWith("http", ignoreCase = true)
-                          ) {
+                          if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
                               automationClickGraceUntilMs = now + 10_000L
                             }
                             activeNavigationSiteUrl = navUrl
-                            if (awaitingPopunderResult) {
+                            if ((hasUserClick || inClickWindow) && awaitingPopunderResult) {
                               awaitingPopunderResult = false
                               val shortUrl =
                                 navUrl.removePrefix("https://").removePrefix("http://").take(34)
@@ -879,11 +872,7 @@ private fun LiveWatchedPhoneCard(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
-                          if (!url.isNullOrBlank() &&
-                            url.startsWith("http", ignoreCase = true) &&
-                            (System.currentTimeMillis() <= automationClickGraceUntilMs ||
-                              WebNavigationGuard.isSameSite(url, targetUrl))
-                          ) {
+                          if (!url.isNullOrBlank() && url.startsWith("http", ignoreCase = true)) {
                             activeNavigationSiteUrl = url
                           }
                           pendingEnvInitJs?.let { js ->
@@ -998,9 +987,7 @@ private fun LiveWatchedPhoneCard(
                           isUserGesture: Boolean,
                           resultMsg: Message?,
                         ): Boolean {
-                          val now = System.currentTimeMillis()
-                          val allowed = isUserGesture || now <= automationClickGraceUntilMs
-                          if (!allowed || view == null || resultMsg == null) {
+                          if (view == null || resultMsg == null) {
                             return false
                           }
                           val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false

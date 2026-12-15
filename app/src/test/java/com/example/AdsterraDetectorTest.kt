@@ -356,7 +356,7 @@ class AdsterraDetectorTest {
       )
     )
 
-    // External auto-redirect (no user gesture), ad domain, and non-http scheme blocked
+    // External auto-redirect blocked only when stayOnSite = true; Smartlinks & any site allowed when stayOnSite = false
     assertTrue(
       WebNavigationGuard.shouldBlockMainFrameNavigation(
         targetUrl = "https://random-offer-page.xyz/landing",
@@ -365,10 +365,18 @@ class AdsterraDetectorTest {
         hasUserGesture = false,
       )
     )
-    assertTrue(
+    assertFalse(
       WebNavigationGuard.shouldBlockMainFrameNavigation(
         targetUrl = "https://www.effectivegatecpm.com/xyz123",
         siteUrl = siteUrl,
+        stayOnSite = false,
+        hasUserGesture = false,
+      )
+    )
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://random-offer-page.xyz/landing",
+        siteUrl = "https://www.effectivegatecpm.com/xyz123",
         stayOnSite = false,
         hasUserGesture = false,
       )

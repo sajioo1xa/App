@@ -67,10 +67,6 @@ object WebNavigationGuard {
       return false
     }
 
-    if (AdsterraDetector.isAdsterraUrl(trimmed, expectedZoneKey)) {
-      return true
-    }
-
     if (!stayOnSite) return false
     return !isSameSite(trimmed, siteUrl)
   }

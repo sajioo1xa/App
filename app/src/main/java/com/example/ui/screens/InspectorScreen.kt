@@ -349,12 +349,7 @@ fun InspectorScreen(
     val headers =
       if (phone != null && env != null) {
         wv.settings.userAgentString = phone.userAgent
-        val isIos = env.isApple
-        mapOf(
-          "Accept-Language" to env.acceptLanguage,
-          "Sec-CH-UA-Mobile" to "?1",
-          "Sec-CH-UA-Platform" to if (isIos) "\"iOS\"" else "\"Android\"",
-        )
+        mapOf("Accept-Language" to env.acceptLanguage)
       } else {
         emptyMap()
       }
@@ -801,7 +796,7 @@ fun InspectorScreen(
                       loadWithOverviewMode = true
                       builtInZoomControls = true
                       displayZoomControls = false
-                      javaScriptCanOpenWindowsAutomatically = false
+                      javaScriptCanOpenWindowsAutomatically = true
                       setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -847,20 +842,17 @@ fun InspectorScreen(
                           val now = System.currentTimeMillis()
                           val hasUserClick = request.hasGesture() || (now - lastTapGestureMs) <= 2_500L
                           val inGraceWindow = now <= userNavigationGraceUntilMs
-                          // Block unclicked automatic off-site redirects; allow manual clicks and their full redirect chain
+                          // Allow all HTTP/HTTPS websites, Smartlinks, and redirect chains; only block external app schemes
                           val blocked =
                             WebNavigationGuard.shouldBlockMainFrameNavigation(
                               targetUrl = targetUrl,
                               siteUrl = activeNavigationSiteUrl,
-                              stayOnSite = true,
+                              stayOnSite = false,
                               hasUserGesture = hasUserClick,
                               withinUserNavigationWindow = inGraceWindow,
                               expectedZoneKey = expectedZoneKey,
                             )
-                          if (!blocked &&
-                            (hasUserClick || inGraceWindow) &&
-                            targetUrl.startsWith("http", ignoreCase = true)
-                          ) {
+                          if (!blocked && targetUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
                               userNavigationGraceUntilMs = now + 10_000L
                             }
@@ -873,10 +865,7 @@ fun InspectorScreen(
                           super.onPageStarted(view, url, favicon)
                           if (!url.isNullOrBlank()) {
                             currentUrl = url
-                            if (url.startsWith("http", ignoreCase = true) &&
-                              (System.currentTimeMillis() <= userNavigationGraceUntilMs ||
-                                WebNavigationGuard.isSameSite(url, normalizedInitialUrl))
-                            ) {
+                            if (url.startsWith("http", ignoreCase = true)) {
                               activeNavigationSiteUrl = url
                             }
                           }
@@ -925,7 +914,7 @@ fun InspectorScreen(
                           error: WebResourceError?,
                         ) {
                           super.onReceivedError(view, request, error)
-                          if (request?.isForMainFrame == true) {
+                          if (request?.isForMainFrame == true && error?.errorCode != -3) {
                             isLoading = false
                             pageError = error?.description?.toString() ?: "Failed to load website"
                           }
@@ -986,10 +975,7 @@ fun InspectorScreen(
                           isUserGesture: Boolean,
                           resultMsg: Message?,
                         ): Boolean {
-                          // Silently ignore automatic popups without a click; allow popunders/new tabs on manual click
-                          val now = System.currentTimeMillis()
-                          val triggeredByUser = isUserGesture || (now - lastTapGestureMs) <= 2_500L
-                          if (!triggeredByUser || view == null || resultMsg == null) {
+                          if (view == null || resultMsg == null) {
                             return false
                           }
                           val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
