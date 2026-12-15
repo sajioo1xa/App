@@ -2,16 +2,19 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -29,6 +32,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -42,10 +46,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Dns
@@ -193,41 +197,142 @@ fun AutomationScreen(
     automationState.activeSlots.getOrNull(automationState.watchedSlotIndex)
       ?: automationState.activeSlots.firstOrNull()
 
-  val scrollState = rememberScrollState()
-
-  Box(
+  BoxWithConstraints(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
   ) {
-    Column(
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-      modifier =
-        Modifier.fillMaxSize()
-          .widthIn(max = 720.dp)
-          .verticalScroll(scrollState)
-          .padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-      Column {
-        Text(
-          text = "Multi-Phone Auto Runner",
-          style = MaterialTheme.typography.headlineSmall,
-        )
-        Text(
-          text =
-            "Run 5, 10, or 20 random phones simultaneously with different proxies, 1–3 min random scroll, and automatic phone rotation",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
+    val liveBoxHeight = (maxHeight * 0.34f).coerceIn(220.dp, 310.dp)
 
-      Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-        shape = RoundedCornerShape(18.dp),
+    if (automationState.isRunning && watchedSlot != null) {
+      Column(
+        modifier =
+          Modifier.fillMaxSize()
+            .widthIn(max = 720.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Automation Running (${automationState.activeSlots.size} Phones)",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "Completed: ${automationState.completedCount} • Opened: ${automationState.totalOpenedPhones}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Button(
+            onClick = onStopAutomation,
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError,
+              ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.testTag("automation_start_stop_button"),
+          ) {
+            Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Stop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+          }
+        }
+
+        // Pinned outside LazyColumn/verticalScroll so Android WebView never loses its render surface
+        key(watchedSlot.sessionId) {
+          LiveWatchedPhoneCard(
+            slot = watchedSlot,
+            targetUrl = automationState.config.targetUrl,
+            expectedZoneKey = automationState.config.expectedZoneKey,
+            showLiveBrowser = showLiveBrowser,
+            webViewHeight = liveBoxHeight,
+            scrollCommands = scrollCommands,
+            onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
+            onReportDomResult = onReportWatchedDomResult,
+            onReportPageLoaded = onReportWatchedPageLoaded,
+            onWebViewActiveChanged = onWatchedWebViewActiveChanged,
+            onReportPopunderResult = onReportWatchedPopunderResult,
+          )
+        }
+
+        LazyColumn(
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          contentPadding = PaddingValues(bottom = 72.dp),
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+          item {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Active Random Phones (${automationState.activeSlots.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text = "Tap any phone to watch live",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          items(
+            items = automationState.activeSlots,
+            key = { "${it.slotIndex}_${it.sessionId}" },
+          ) { slot ->
+            AutomationSlotCard(
+              slot = slot,
+              isWatched = slot.slotIndex == automationState.watchedSlotIndex,
+              isRunning = true,
+              onWatchClick = { onWatchSlot(slot.slotIndex) },
+            )
+          }
+        }
+      }
+    } else {
+      LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+      ) {
+        item {
+          Column {
+            Text(
+              text = "Multi-Phone Auto Runner",
+              style = MaterialTheme.typography.headlineSmall,
+            )
+            Text(
+              text =
+                "Run 5, 10, or 20 random phones simultaneously with different proxies, 1–3 min random scroll, and automatic phone rotation",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+
+        item {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(18.dp),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             if (uiState.websites.isNotEmpty()) {
               Box(modifier = Modifier.fillMaxWidth()) {
@@ -456,59 +561,19 @@ fun AutomationScreen(
                   },
                 fontWeight = FontWeight.Bold,
               )
+              }
             }
           }
         }
 
-      if (automationState.isRunning || automationState.completedCount > 0) {
-        AutomationStatsRow(automationState = automationState)
-      }
-
-      if (automationState.isRunning && watchedSlot != null) {
-        LiveWatchedPhoneCard(
-          slot = watchedSlot,
-          targetUrl = automationState.config.targetUrl,
-          expectedZoneKey = automationState.config.expectedZoneKey,
-          showLiveBrowser = showLiveBrowser,
-          scrollCommands = scrollCommands,
-          onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
-          onReportDomResult = onReportWatchedDomResult,
-          onReportPageLoaded = onReportWatchedPageLoaded,
-          onWebViewActiveChanged = onWatchedWebViewActiveChanged,
-          onReportPopunderResult = onReportWatchedPopunderResult,
-        )
-      }
-
-      if (automationState.activeSlots.isNotEmpty()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Active Random Phones (${automationState.activeSlots.size})",
-            style = MaterialTheme.typography.titleMedium,
-          )
-          Text(
-            text = "Tap any phone to watch live",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-
-        automationState.activeSlots.forEach { slot ->
-          key("${slot.slotIndex}_${slot.sessionId}") {
-            AutomationSlotCard(
-              slot = slot,
-              isWatched = slot.slotIndex == automationState.watchedSlotIndex,
-              isRunning = automationState.isRunning,
-              onWatchClick = { onWatchSlot(slot.slotIndex) },
-            )
+        if (automationState.completedCount > 0) {
+          item {
+            AutomationStatsRow(automationState = automationState)
           }
         }
-      }
 
-      Spacer(modifier = Modifier.height(72.dp))
+        item { Spacer(modifier = Modifier.height(72.dp)) }
+      }
     }
   }
 }
@@ -564,6 +629,7 @@ private fun LiveWatchedPhoneCard(
   targetUrl: String,
   expectedZoneKey: String,
   showLiveBrowser: Boolean,
+  webViewHeight: androidx.compose.ui.unit.Dp,
   scrollCommands: SharedFlow<AutomationScrollCommand>,
   onToggleLiveBrowser: () -> Unit,
   onReportDomResult: (Long, AdStatus, Int, String) -> Unit,
@@ -903,7 +969,7 @@ private fun LiveWatchedPhoneCard(
         Box(
           modifier =
             Modifier.fillMaxWidth()
-              .height(340.dp)
+              .height(webViewHeight)
               .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
               .background(MaterialTheme.colorScheme.surface),
         ) {
@@ -925,12 +991,14 @@ private fun LiveWatchedPhoneCard(
               }
             }
           } else {
-            key(webViewGeneration) {
+            key(slot.sessionId, webViewGeneration) {
               AndroidView(
                 factory = { ctx ->
                   isDestroyed = false
                   WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.WHITE)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    isNestedScrollingEnabled = false
                     isFocusable = true
                     isFocusableInTouchMode = true
                     layoutParams =
@@ -1096,6 +1164,16 @@ private fun LiveWatchedPhoneCard(
                             isLoading = false
                             pageError = error?.description?.toString() ?: "Failed to load website"
                           }
+                        }
+
+                        override fun onReceivedSslError(
+                          view: WebView?,
+                          handler: SslErrorHandler?,
+                          error: SslError?,
+                        ) {
+                          handler?.cancel()
+                          isLoading = false
+                          pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
                         }
 
                         override fun onReceivedHttpAuthRequest(

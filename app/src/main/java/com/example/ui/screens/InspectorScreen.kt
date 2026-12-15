@@ -4,17 +4,20 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -801,6 +804,7 @@ fun InspectorScreen(
                   isDestroyed = false
                   WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.WHITE)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     isFocusable = true
                     isFocusableInTouchMode = true
                     layoutParams =
@@ -945,6 +949,16 @@ fun InspectorScreen(
                             isLoading = false
                             pageError = error?.description?.toString() ?: "Failed to load website"
                           }
+                        }
+
+                        override fun onReceivedSslError(
+                          view: WebView?,
+                          handler: SslErrorHandler?,
+                          error: SslError?,
+                        ) {
+                          handler?.cancel()
+                          isLoading = false
+                          pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
                         }
 
                         override fun onReceivedHttpAuthRequest(
