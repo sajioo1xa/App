@@ -274,6 +274,8 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
               onStopAutomation = viewModel::stopAutomation,
               onWatchSlot = viewModel::watchAutomationSlot,
               onReportWatchedDomResult = viewModel::reportWatchedSlotDomResult,
+              onReportWatchedPageLoaded = viewModel::reportWatchedSlotPageLoaded,
+              onWatchedWebViewActiveChanged = viewModel::setWatchedWebViewActive,
               onNavigateToProxies = { navigateToTab(ROUTE_PROXIES) },
             )
           }

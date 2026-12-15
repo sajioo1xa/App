@@ -77,6 +77,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -126,6 +127,8 @@ fun AutomationScreen(
     detectedCount: Int,
     summary: String,
   ) -> Unit,
+  onReportWatchedPageLoaded: (Long) -> Unit = {},
+  onWatchedWebViewActiveChanged: (Boolean) -> Unit = {},
   onNavigateToProxies: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -461,6 +464,8 @@ fun AutomationScreen(
             scrollCommands = scrollCommands,
             onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
             onReportDomResult = onReportWatchedDomResult,
+            onReportPageLoaded = onReportWatchedPageLoaded,
+            onWebViewActiveChanged = onWatchedWebViewActiveChanged,
           )
         }
       }
@@ -556,6 +561,8 @@ private fun LiveWatchedPhoneCard(
   scrollCommands: SharedFlow<AutomationScrollCommand>,
   onToggleLiveBrowser: () -> Unit,
   onReportDomResult: (Long, AdStatus, Int, String) -> Unit,
+  onReportPageLoaded: (Long) -> Unit,
+  onWebViewActiveChanged: (Boolean) -> Unit,
 ) {
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
@@ -566,6 +573,16 @@ private fun LiveWatchedPhoneCard(
   var rendererCrashed by remember { mutableStateOf(false) }
   var webViewGeneration by remember { mutableIntStateOf(0) }
   var proxyAuthAttempts by remember { mutableIntStateOf(0) }
+  var reportedInitialLoad by remember(slot.sessionId) { mutableStateOf(false) }
+  var activeNavigationSiteUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
+  var automationClickGraceUntilMs by remember(slot.sessionId) { mutableLongStateOf(0L) }
+
+  DisposableEffect(showLiveBrowser) {
+    onWebViewActiveChanged(showLiveBrowser)
+    onDispose {
+      onWebViewActiveChanged(false)
+    }
+  }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -628,10 +645,21 @@ private fun LiveWatchedPhoneCard(
       if (cmd.sessionId == slot.sessionId && !isDestroyed && !rendererCrashed) {
         runCatching {
           if (cmd.clickSiteLink) {
+            automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
             wv.evaluateJavascript(
-              WebNavigationGuard.buildSafeInternalSiteClickJs(targetUrl),
-              null,
-            )
+              WebNavigationGuard.buildRandomWebsiteAndAdClickJs()
+            ) { raw ->
+              val cleaned = raw?.trim()?.trim('"').orEmpty()
+              if ((cleaned == "NONE" || cleaned == "ERROR" || cleaned.isBlank()) &&
+                cmd.articleFallbackUrl.startsWith("http", ignoreCase = true) &&
+                !isDestroyed &&
+                webViewRef === wv
+              ) {
+                automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
+                activeNavigationSiteUrl = cmd.articleFallbackUrl
+                wv.loadUrl(cmd.articleFallbackUrl)
+              }
+            }
           } else {
             wv.evaluateJavascript(
               "window.scrollBy({ top: ${cmd.deltaY}, left: 0, behavior: 'smooth' });",
@@ -737,6 +765,8 @@ private fun LiveWatchedPhoneCard(
                     settings.apply {
                       javaScriptEnabled = true
                       domStorageEnabled = true
+                      databaseEnabled = true
+                      allowContentAccess = true
                       loadsImagesAutomatically = true
                       useWideViewPort = true
                       loadWithOverviewMode = true
@@ -756,17 +786,39 @@ private fun LiveWatchedPhoneCard(
                         ): Boolean {
                           if (request?.isForMainFrame != true) return false
                           val navUrl = request.url?.toString().orEmpty()
-                          return WebNavigationGuard.shouldBlockMainFrameNavigation(
-                            targetUrl = navUrl,
-                            siteUrl = targetUrl,
-                            stayOnSite = true,
-                            hasUserGesture = request.hasGesture(),
-                            expectedZoneKey = expectedZoneKey,
-                          )
+                          val now = System.currentTimeMillis()
+                          val hasUserClick = request.hasGesture()
+                          val inClickWindow = now <= automationClickGraceUntilMs
+                          val blocked =
+                            WebNavigationGuard.shouldBlockMainFrameNavigation(
+                              targetUrl = navUrl,
+                              siteUrl = activeNavigationSiteUrl,
+                              stayOnSite = true,
+                              hasUserGesture = hasUserClick,
+                              withinUserNavigationWindow = inClickWindow,
+                              expectedZoneKey = expectedZoneKey,
+                            )
+                          if (!blocked &&
+                            (hasUserClick || inClickWindow) &&
+                            navUrl.startsWith("http", ignoreCase = true)
+                          ) {
+                            if (hasUserClick) {
+                              automationClickGraceUntilMs = now + 10_000L
+                            }
+                            activeNavigationSiteUrl = navUrl
+                          }
+                          return blocked
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
+                          if (!url.isNullOrBlank() &&
+                            url.startsWith("http", ignoreCase = true) &&
+                            (System.currentTimeMillis() <= automationClickGraceUntilMs ||
+                              WebNavigationGuard.isSameSite(url, targetUrl))
+                          ) {
+                            activeNavigationSiteUrl = url
+                          }
                           pendingEnvInitJs?.let { js ->
                             runCatching { view?.evaluateJavascript(js, null) }
                           }
@@ -789,6 +841,13 @@ private fun LiveWatchedPhoneCard(
                           super.onPageFinished(view, url)
                           CookieManager.getInstance().flush()
                           val activeSessionId = slot.sessionId
+                          if (!reportedInitialLoad &&
+                            !url.isNullOrBlank() &&
+                            url.startsWith("http", ignoreCase = true)
+                          ) {
+                            reportedInitialLoad = true
+                            onReportPageLoaded(activeSessionId)
+                          }
                           mainHandler.postDelayed(
                             {
                               if (isDestroyed || rendererCrashed) return@postDelayed
@@ -871,7 +930,88 @@ private fun LiveWatchedPhoneCard(
                           isDialog: Boolean,
                           isUserGesture: Boolean,
                           resultMsg: Message?,
-                        ): Boolean = false
+                        ): Boolean {
+                          val now = System.currentTimeMillis()
+                          val allowed = isUserGesture || now <= automationClickGraceUntilMs
+                          if (!allowed || view == null || resultMsg == null) {
+                            return false
+                          }
+                          val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                          var popupHandled = false
+                          var tempWebViewRef: WebView? = null
+                          fun destroyPopupWebView() {
+                            mainHandler.post {
+                              runCatching {
+                                tempWebViewRef?.stopLoading()
+                                tempWebViewRef?.destroy()
+                              }
+                              tempWebViewRef = null
+                            }
+                          }
+                          val tempWebView =
+                            WebView(view.context).apply {
+                              settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                userAgentString = view.settings.userAgentString
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                              }
+                              CookieManager.getInstance().setAcceptCookie(true)
+                              CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                              webViewClient =
+                                object : WebViewClient() {
+                                  private fun forwardAndCleanup(url: String?): Boolean {
+                                    if (popupHandled) return true
+                                    val candidate = url?.trim().orEmpty()
+                                    if (candidate.isEmpty() ||
+                                      candidate.equals("about:blank", ignoreCase = true) ||
+                                      candidate.startsWith("javascript:", ignoreCase = true)
+                                    ) {
+                                      return false
+                                    }
+                                    popupHandled = true
+                                    if (candidate.startsWith("http", ignoreCase = true)) {
+                                      mainHandler.post {
+                                        if (!isDestroyed && webViewRef === view) {
+                                          automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
+                                          activeNavigationSiteUrl = candidate
+                                          view.loadUrl(candidate)
+                                        }
+                                      }
+                                    }
+                                    destroyPopupWebView()
+                                    return true
+                                  }
+
+                                  override fun shouldOverrideUrlLoading(
+                                    popupView: WebView?,
+                                    req: WebResourceRequest?,
+                                  ): Boolean = forwardAndCleanup(req?.url?.toString())
+
+                                  override fun onPageStarted(
+                                    popupView: WebView?,
+                                    url: String?,
+                                    favicon: Bitmap?,
+                                  ) {
+                                    forwardAndCleanup(url)
+                                  }
+                                }
+                            }
+                          tempWebViewRef = tempWebView
+                          mainHandler.postDelayed(
+                            {
+                              if (!popupHandled) {
+                                popupHandled = true
+                                destroyPopupWebView()
+                              }
+                            },
+                            5_000L,
+                          )
+                          transport.webView = tempWebView
+                          resultMsg.sendToTarget()
+                          return true
+                        }
                       }
                     webViewRef = this
                   }

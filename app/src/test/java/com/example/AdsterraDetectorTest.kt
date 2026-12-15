@@ -443,4 +443,210 @@ class AdsterraDetectorTest {
     assertEquals(1, batch2)
     assertEquals(4, batch4)
   }
+
+  @Test
+  fun webNavigationGuard_allowsMultiHopRedirectsWithinUserClickWindow() {
+    val siteUrl = "https://publisher-blog.com/post-1"
+
+    // Automatic unclicked redirect without user gesture or active click window stays blocked
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://advertiser-site.com/offer",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = false,
+        withinUserNavigationWindow = false,
+      )
+    )
+
+    // Hop 2 & Hop 3 after user click (hasUserGesture=false on HTTP 302 / JS redirect) load cleanly
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://www.effectivegatecpm.com/redirect?id=99",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = false,
+        withinUserNavigationWindow = true,
+      )
+    )
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://any-normal-website.org/landing",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = false,
+        withinUserNavigationWindow = true,
+      )
+    )
+
+    // Non-http schemes like intent:// remain blocked even inside click window
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "intent://app#Intent;scheme=https;end",
+        siteUrl = siteUrl,
+        stayOnSite = true,
+        hasUserGesture = false,
+        withinUserNavigationWindow = true,
+      )
+    )
+  }
+
+  @Test
+  fun automationScheduler_randomlyUsesAllAddedProxiesAcrossCycle() {
+    val proxies =
+      (1L..8L).map { id ->
+        ProxyEntity(
+          id = id,
+          label = "Proxy #$id",
+          host = "10.10.0.$id",
+          port = 8000 + id.toInt(),
+          mode = ProxyMode.ROTATING.name,
+        )
+      }
+    val phone =
+      PhoneProfileEntity(
+        id = 1L,
+        label = "Pixel 9",
+        brand = "Google",
+        model = "Pixel 9",
+        osVersion = "Android 15",
+        userAgent = "UA",
+        viewportWidth = 412,
+        viewportHeight = 915,
+      )
+
+    val cycleUsed = mutableSetOf<Long>()
+    val firstSequence = mutableListOf<Long>()
+    val rng1 = Random(12345)
+    repeat(8) { idx ->
+      val picked =
+        AutomationController.pickDistinctProxyForSlot(
+          slotIndex = idx % 3,
+          rotationStep = idx,
+          proxies = proxies,
+          usedProxyIds = emptySet(),
+          cycleUsedProxyIds = cycleUsed,
+          phone = phone,
+          random = rng1,
+        )
+      assertNotNull(picked)
+      cycleUsed.add(picked!!.id)
+      firstSequence.add(picked.id)
+    }
+
+    // All 8 added proxies must be visited across the 8-pick cycle (no proxy starved)
+    assertEquals((1L..8L).toSet(), firstSequence.toSet())
+
+    // Next pick wraps cleanly into a fresh random cycle
+    val nextWrapPick =
+      AutomationController.pickDistinctProxyForSlot(
+        slotIndex = 0,
+        rotationStep = 8,
+        proxies = proxies,
+        usedProxyIds = emptySet(),
+        cycleUsedProxyIds = cycleUsed,
+        phone = phone,
+        random = rng1,
+      )
+    assertNotNull(nextWrapPick)
+    assertTrue(nextWrapPick!!.id in 1L..8L)
+
+    // A different random seed yields a different random sequence (not hardcoded deterministic order)
+    val cycleUsed2 = mutableSetOf<Long>()
+    val secondSequence = mutableListOf<Long>()
+    val rng2 = Random(98765)
+    repeat(8) { idx ->
+      val picked =
+        AutomationController.pickDistinctProxyForSlot(
+          slotIndex = idx % 3,
+          rotationStep = idx,
+          proxies = proxies,
+          usedProxyIds = emptySet(),
+          cycleUsedProxyIds = cycleUsed2,
+          phone = phone,
+          random = rng2,
+        )
+      assertNotNull(picked)
+      cycleUsed2.add(picked!!.id)
+      secondSequence.add(picked.id)
+    }
+    assertEquals((1L..8L).toSet(), secondSequence.toSet())
+    assertFalse(firstSequence == secondSequence)
+  }
+
+  @Test
+  fun automationController_waitsTenSecondsAfterLoadAndPicksRandomArticle() {
+    // Does not click before website finishes loading
+    assertNull(
+      AutomationController.computeArticleClickElapsedSec(
+        loadedAtElapsedSec = null,
+        delayAfterLoadSec = 10,
+        totalDurationSec = 90,
+      )
+    )
+
+    // Waits 10 seconds after load completes (e.g., loaded at 4s -> click at 14s)
+    assertEquals(
+      14,
+      AutomationController.computeArticleClickElapsedSec(
+        loadedAtElapsedSec = 4,
+        delayAfterLoadSec = 10,
+        totalDurationSec = 90,
+      ),
+    )
+
+    // Prioritizes actual articles over utility/navigation pages
+    val mixedLinks =
+      listOf(
+        "https://mysite.com/privacy-policy",
+        "https://mysite.com/contact",
+        "https://mysite.com/2026/tech-review-guide",
+        "https://mysite.com/best-android-apps",
+      )
+    val pickedArticles =
+      (1..12)
+        .mapNotNull { AutomationController.pickRandomArticleLink(mixedLinks, Random(it)) }
+        .toSet()
+    assertTrue(
+      pickedArticles.all {
+        it == "https://mysite.com/2026/tech-review-guide" || it == "https://mysite.com/best-android-apps"
+      }
+    )
+    assertEquals(2, pickedArticles.size)
+  }
+
+  @Test
+  fun webNavigationGuard_extractRandomAutomationLinksIncludesAdsAndPrivacyContact() {
+    val html =
+      """
+      <html><body>
+        <a href="/post-1">Article 1</a>
+        <a href="/privacy-policy">Privacy</a>
+        <a href="/contact">Contact</a>
+        <a href="https://www.effectivegatecpm.com/ad123" target="_blank">Ad Banner</a>
+        <a href="/promo" rel="sponsored">Sponsored</a>
+        <a href="/logo.png">Logo</a>
+        <a href="javascript:void(0)">JS</a>
+      </body></html>
+      """.trimIndent()
+
+    val links = WebNavigationGuard.extractRandomAutomationLinksFromHtml(html, "https://mysite.com")
+    assertEquals(
+      listOf(
+        "https://mysite.com/post-1",
+        "https://mysite.com/privacy-policy",
+        "https://mysite.com/contact",
+        "https://www.effectivegatecpm.com/ad123",
+        "https://mysite.com/promo",
+      ),
+      links,
+    )
+
+    val pickedSet =
+      (1..40)
+        .mapNotNull { AutomationController.pickRandomClickableLink(links, Random(it)) }
+        .toSet()
+    assertTrue(pickedSet.contains("https://mysite.com/privacy-policy"))
+    assertTrue(pickedSet.contains("https://www.effectivegatecpm.com/ad123"))
+  }
 }

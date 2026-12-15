@@ -564,6 +564,14 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     automationController.updateWatchedSlotLiveStatus(sessionId, status, detectedCount, summary)
   }
 
+  fun reportWatchedSlotPageLoaded(sessionId: Long) {
+    automationController.notifyWatchedSlotPageLoaded(sessionId)
+  }
+
+  fun setWatchedWebViewActive(active: Boolean) {
+    automationController.notifyWatchedWebViewActive(active)
+  }
+
   fun clearLogs() {
     viewModelScope.launch {
       repository.clearLogs()

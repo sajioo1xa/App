@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.ProxyManager
+import com.example.data.detector.WebNavigationGuard
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
@@ -13,6 +14,7 @@ import com.example.data.model.AutomationState
 import com.example.data.model.ProxyMode
 import com.example.data.repository.InspectorRepository
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,9 @@ class AutomationController(
   private val rotationCounter = AtomicLong(0L)
   private val slotJobs = mutableListOf<Job>()
   private val sessionUsedStickyIds = Collections.synchronizedSet(HashSet<Long>())
+  private val sessionCycleUsedProxyIds = Collections.synchronizedSet(HashSet<Long>())
+  private val watchedPageLoadedSessions = Collections.synchronizedSet(HashSet<Long>())
+  @Volatile private var liveWatchedWebViewActive = false
   private var siteClickCycleOffset = 0
   private var masterRunning = false
 
@@ -84,6 +89,14 @@ class AutomationController(
     }
   }
 
+  fun notifyWatchedSlotPageLoaded(sessionId: Long) {
+    watchedPageLoadedSessions.add(sessionId)
+  }
+
+  fun notifyWatchedWebViewActive(active: Boolean) {
+    liveWatchedWebViewActive = active
+  }
+
   fun start(
     scope: CoroutineScope,
     config: AutomationConfig,
@@ -105,6 +118,8 @@ class AutomationController(
       )
 
     sessionUsedStickyIds.clear()
+    sessionCycleUsedProxyIds.clear()
+    watchedPageLoadedSessions.clear()
     openedOrdinalCounter.set(0L)
     siteClickCycleOffset = Random.nextInt(5)
     val proxies = proxiesProvider()
@@ -123,10 +138,12 @@ class AutomationController(
           proxies = proxies,
           usedProxyIds = usedProxyIds,
           consumedStickyIds = sessionUsedStickyIds,
+          cycleUsedProxyIds = sessionCycleUsedProxyIds,
           phone = phone,
         )
       if (proxy != null) {
         usedProxyIds.add(proxy.id)
+        sessionCycleUsedProxyIds.add(proxy.id)
         if (proxy.mode == ProxyMode.STICKY.name) {
           sessionUsedStickyIds.add(proxy.id)
           stickyToMarkUsed.add(proxy.id to phone.label)
@@ -245,6 +262,8 @@ class AutomationController(
 
       // 2. Load & inspect Adsterra tags via this phone's User-Agent and dedicated proxy
       var discoveredInternalLinks: List<String> = emptyList()
+      val elapsedSnapshot = AtomicInteger(0)
+      val scanLoadedElapsedSec = AtomicInteger(-1)
       scope.launch(Dispatchers.IO) {
         val scanResult =
           AdsterraDetector.quickScanWebsite(
@@ -255,7 +274,8 @@ class AutomationController(
             proxy = currentProxy,
           )
         if (!masterRunning) return@launch
-        discoveredInternalLinks = scanResult.internalLinks
+        discoveredInternalLinks = scanResult.allClickableLinks.ifEmpty { scanResult.internalLinks }
+        scanLoadedElapsedSec.compareAndSet(-1, elapsedSnapshot.get())
         val hits =
           scanResult.matchedScripts.size +
             scanResult.matchedKeys.size +
@@ -270,33 +290,59 @@ class AutomationController(
         }
       }
 
-      // 3. Countdown timer (1–3 min) + natural random scrolling + 1-in-5 safe website click
+      // 3. Countdown timer (1–3 min) + natural random scrolling + 1-in-5 article click 10s after website loads
       var nextScrollTick = Random.nextInt(3, 7)
       var elapsed = 0
       var currentScroll = 0
       var didClickSiteLink = false
-      val siteClickAtSec =
-        if (slot.willClickSiteLink) {
-          val minTick = (slot.totalDurationSec * 30 / 100).coerceAtLeast(10)
-          val maxTick = (slot.totalDurationSec * 65 / 100).coerceAtLeast(minTick + 4)
-          Random.nextInt(minTick, maxTick + 1)
-        } else {
-          -1
-        }
+      var browserLoadedElapsedSec: Int? = null
 
       for (secLeft in slot.totalDurationSec downTo 1) {
         if (!scope.isActive || !masterRunning) return
         delay(1000L)
         if (!scope.isActive || !masterRunning) return
         elapsed++
+        elapsedSnapshot.set(elapsed)
+
+        if (browserLoadedElapsedSec == null && currentSessionId in watchedPageLoadedSessions) {
+          browserLoadedElapsedSec = elapsed
+        }
+
+        val scanLoadedValue = scanLoadedElapsedSec.get().takeIf { it >= 0 }
+        val effectiveLoadedAtSec: Int? =
+          if (liveWatchedWebViewActive && _state.value.watchedSlotIndex == slotIndex) {
+            browserLoadedElapsedSec
+              ?: if (scanLoadedValue != null && elapsed >= (slot.totalDurationSec - 13).coerceAtLeast(15)) {
+                scanLoadedValue
+              } else {
+                null
+              }
+          } else {
+            scanLoadedValue
+          }
+        val targetArticleClickSec =
+          if (slot.willClickSiteLink) {
+            computeArticleClickElapsedSec(
+              loadedAtElapsedSec = effectiveLoadedAtSec,
+              delayAfterLoadSec = 10,
+              totalDurationSec = slot.totalDurationSec,
+            )
+          } else {
+            null
+          }
 
         var newAction: String? = null
         var newPercent = currentScroll
         var deltaY = 0
         var clickedPageUrlUpdate: String? = null
 
-        if (!didClickSiteLink && slot.willClickSiteLink && elapsed >= siteClickAtSec) {
+        if (!didClickSiteLink &&
+          slot.willClickSiteLink &&
+          targetArticleClickSec != null &&
+          elapsed >= targetArticleClickSec
+        ) {
           didClickSiteLink = true
+          val chosenLinkUrl = pickRandomClickableLink(discoveredInternalLinks)
           if (_state.value.watchedSlotIndex == slotIndex) {
             _scrollCommands.tryEmit(
               AutomationScrollCommand(
@@ -304,19 +350,18 @@ class AutomationController(
                 deltaY = 0,
                 targetPercent = currentScroll,
                 clickSiteLink = true,
+                articleFallbackUrl = chosenLinkUrl.orEmpty(),
               )
             )
           }
-          val internalPool = discoveredInternalLinks
-          if (internalPool.isNotEmpty()) {
-            val nextPageUrl = internalPool[Random.nextInt(internalPool.size)]
-            clickedPageUrlUpdate = nextPageUrl
+          if (chosenLinkUrl != null) {
+            clickedPageUrlUpdate = chosenLinkUrl
             val shortPath =
-              nextPageUrl.removePrefix("https://").removePrefix("http://").take(30)
-            newAction = "Clicked site link: $shortPath"
+              chosenLinkUrl.removePrefix("https://").removePrefix("http://").take(30)
+            newAction = "Clicked link: $shortPath"
             scope.launch(Dispatchers.IO) {
               AdsterraDetector.quickScanWebsite(
-                rawUrl = nextPageUrl,
+                rawUrl = chosenLinkUrl,
                 userAgent = currentPhone.userAgent,
                 locale = currentPhone.locale,
                 expectedZoneKey = config.expectedZoneKey,
@@ -324,7 +369,7 @@ class AutomationController(
               )
             }
           } else {
-            newAction = "Browsing internal site link…"
+            newAction = "Clicked random website link…"
           }
         } else if (config.autoScroll && elapsed >= nextScrollTick) {
           nextScrollTick = elapsed + Random.nextInt(4, 9)
@@ -412,12 +457,16 @@ class AutomationController(
           proxies = allProxies,
           usedProxyIds = activeOtherProxyIds,
           consumedStickyIds = sessionUsedStickyIds,
+          cycleUsedProxyIds = sessionCycleUsedProxyIds,
           phone = nextPhone,
         )
-      if (nextProxy != null && nextProxy.mode == ProxyMode.STICKY.name) {
-        sessionUsedStickyIds.add(nextProxy.id)
-        scope.launch(Dispatchers.IO) {
-          repository.markProxyAsUsed(nextProxy.id, nextPhone.label)
+      if (nextProxy != null) {
+        sessionCycleUsedProxyIds.add(nextProxy.id)
+        if (nextProxy.mode == ProxyMode.STICKY.name) {
+          sessionUsedStickyIds.add(nextProxy.id)
+          scope.launch(Dispatchers.IO) {
+            repository.markProxyAsUsed(nextProxy.id, nextPhone.label)
+          }
         }
       }
       val nextEnv = DeviceEnvironmentProfile.buildForPhone(nextPhone, nextProxy?.lastCountry)
@@ -492,7 +541,9 @@ class AutomationController(
       proxies: List<ProxyEntity>,
       usedProxyIds: Set<Long>,
       consumedStickyIds: Set<Long> = emptySet(),
+      cycleUsedProxyIds: MutableSet<Long>? = null,
       phone: PhoneProfileEntity,
+      random: Random = Random,
     ): ProxyEntity? {
       val eligible =
         proxies.filter { proxy ->
@@ -505,16 +556,26 @@ class AutomationController(
       if (dedicatedId != null && dedicatedId !in usedProxyIds) {
         eligible.firstOrNull { it.id == dedicatedId }?.let { return it }
       }
+
       val unusedInRound = eligible.filter { it.id !in usedProxyIds }
       if (unusedInRound.isNotEmpty()) {
-        val index = Math.floorMod(slotIndex + rotationStep, unusedInRound.size)
-        return unusedInRound[index]
+        if (cycleUsedProxyIds != null) {
+          var freshInCycle = unusedInRound.filter { it.id !in cycleUsedProxyIds }
+          if (freshInCycle.isEmpty()) {
+            // Every eligible proxy was used at least once; reset cycle keeping active slots marked
+            cycleUsedProxyIds.clear()
+            cycleUsedProxyIds.addAll(usedProxyIds)
+            freshInCycle = unusedInRound
+          }
+          return freshInCycle[random.nextInt(freshInCycle.size)]
+        }
+        return unusedInRound[random.nextInt(unusedInRound.size)]
       }
-      // Never reuse sticky proxies even as fallback; only cycle rotating proxies if available
+
+      // Never reuse sticky proxies even as fallback; only cycle rotating proxies randomly if available
       val rotatingFallback = eligible.filter { it.mode == ProxyMode.ROTATING.name }
       if (rotatingFallback.isEmpty()) return null
-      val fallbackIndex = Math.floorMod(slotIndex + rotationStep, rotatingFallback.size)
-      return rotatingFallback[fallbackIndex]
+      return rotatingFallback[random.nextInt(rotatingFallback.size)]
     }
 
     fun shouldClickSiteInCycle(
@@ -522,6 +583,34 @@ class AutomationController(
       cycleOffset: Int,
     ): Boolean {
       return Math.floorMod(sessionZeroIndex, 5L) == Math.floorMod(cycleOffset, 5).toLong()
+    }
+
+    fun computeArticleClickElapsedSec(
+      loadedAtElapsedSec: Int?,
+      delayAfterLoadSec: Int = 10,
+      totalDurationSec: Int,
+    ): Int? {
+      val loaded = loadedAtElapsedSec ?: return null
+      if (totalDurationSec <= 2) return loaded + 1
+      return (loaded + delayAfterLoadSec).coerceAtMost((totalDurationSec - 2).coerceAtLeast(loaded + 1))
+    }
+
+    fun pickRandomArticleLink(
+      links: List<String>,
+      random: Random = Random,
+    ): String? {
+      if (links.isEmpty()) return null
+      val articles = links.filter { WebNavigationGuard.isLikelyArticleUrl(it) }
+      val pool = articles.ifEmpty { links }
+      return pool[random.nextInt(pool.size)]
+    }
+
+    fun pickRandomClickableLink(
+      links: List<String>,
+      random: Random = Random,
+    ): String? {
+      if (links.isEmpty()) return null
+      return links[random.nextInt(links.size)]
     }
 
     fun randomDurationSeconds(

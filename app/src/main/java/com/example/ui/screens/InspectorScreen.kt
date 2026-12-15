@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -112,7 +114,7 @@ import com.example.ui.components.AdStatusBadge
 import com.example.ui.components.statusColors
 import java.util.Collections
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InspectorScreen(
@@ -143,6 +145,9 @@ fun InspectorScreen(
 ) {
   val normalizedInitialUrl = remember(initialUrl) { AdsterraDetector.normalizeUrl(initialUrl) }
   var currentUrl by remember(normalizedInitialUrl) { mutableStateOf(normalizedInitialUrl) }
+  var activeNavigationSiteUrl by remember(normalizedInitialUrl) { mutableStateOf(normalizedInitialUrl) }
+  var userNavigationGraceUntilMs by remember { mutableLongStateOf(0L) }
+  var lastTapGestureMs by remember { mutableLongStateOf(0L) }
   var pageTitle by remember { mutableStateOf("") }
   var pageProgress by remember { mutableIntStateOf(0) }
   var isLoading by remember { mutableStateOf(true) }
@@ -321,6 +326,9 @@ fun InspectorScreen(
     rendererCrashed = false
     hasLoggedCurrentLoad = false
     proxyAuthAttempts = 0
+    activeNavigationSiteUrl = AdsterraDetector.normalizeUrl(urlToLoad)
+    userNavigationGraceUntilMs = 0L
+    lastTapGestureMs = 0L
     isLoading = true
     loadStartMs = System.currentTimeMillis()
 
@@ -785,6 +793,8 @@ fun InspectorScreen(
                     settings.apply {
                       javaScriptEnabled = true
                       domStorageEnabled = true
+                      databaseEnabled = true
+                      allowContentAccess = true
                       loadsImagesAutomatically = true
                       mediaPlaybackRequiresUserGesture = false
                       useWideViewPort = true
@@ -799,6 +809,33 @@ fun InspectorScreen(
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                    val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+                    var downX = 0f
+                    var downY = 0f
+                    var movedBeyondSlop = false
+                    setOnTouchListener { _, event ->
+                      when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                          downX = event.x
+                          downY = event.y
+                          movedBeyondSlop = false
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                          if (kotlin.math.abs(event.x - downX) > touchSlop ||
+                            kotlin.math.abs(event.y - downY) > touchSlop
+                          ) {
+                            movedBeyondSlop = true
+                          }
+                        }
+                        MotionEvent.ACTION_UP -> {
+                          if (!movedBeyondSlop) {
+                            lastTapGestureMs = System.currentTimeMillis()
+                          }
+                        }
+                      }
+                      false
+                    }
+
                     webViewClient =
                       object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -807,19 +844,42 @@ fun InspectorScreen(
                         ): Boolean {
                           if (request?.isForMainFrame != true) return false
                           val targetUrl = request.url?.toString().orEmpty()
-                          // Silently prevent automatic non-click off-site redirects; manual clicks always open freely
-                          return WebNavigationGuard.shouldBlockMainFrameNavigation(
-                            targetUrl = targetUrl,
-                            siteUrl = normalizedInitialUrl,
-                            stayOnSite = true,
-                            hasUserGesture = request.hasGesture(),
-                            expectedZoneKey = expectedZoneKey,
-                          )
+                          val now = System.currentTimeMillis()
+                          val hasUserClick = request.hasGesture() || (now - lastTapGestureMs) <= 2_500L
+                          val inGraceWindow = now <= userNavigationGraceUntilMs
+                          // Block unclicked automatic off-site redirects; allow manual clicks and their full redirect chain
+                          val blocked =
+                            WebNavigationGuard.shouldBlockMainFrameNavigation(
+                              targetUrl = targetUrl,
+                              siteUrl = activeNavigationSiteUrl,
+                              stayOnSite = true,
+                              hasUserGesture = hasUserClick,
+                              withinUserNavigationWindow = inGraceWindow,
+                              expectedZoneKey = expectedZoneKey,
+                            )
+                          if (!blocked &&
+                            (hasUserClick || inGraceWindow) &&
+                            targetUrl.startsWith("http", ignoreCase = true)
+                          ) {
+                            if (hasUserClick) {
+                              userNavigationGraceUntilMs = now + 10_000L
+                            }
+                            activeNavigationSiteUrl = targetUrl
+                          }
+                          return blocked
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                           super.onPageStarted(view, url, favicon)
-                          if (!url.isNullOrBlank()) currentUrl = url
+                          if (!url.isNullOrBlank()) {
+                            currentUrl = url
+                            if (url.startsWith("http", ignoreCase = true) &&
+                              (System.currentTimeMillis() <= userNavigationGraceUntilMs ||
+                                WebNavigationGuard.isSameSite(url, normalizedInitialUrl))
+                            ) {
+                              activeNavigationSiteUrl = url
+                            }
+                          }
                           isLoading = true
                           pageError = null
                           pendingEnvInitJs?.let { js ->
@@ -927,49 +987,84 @@ fun InspectorScreen(
                           resultMsg: Message?,
                         ): Boolean {
                           // Silently ignore automatic popups without a click; allow popunders/new tabs on manual click
-                          if (!isUserGesture || view == null || resultMsg == null) {
+                          val now = System.currentTimeMillis()
+                          val triggeredByUser = isUserGesture || (now - lastTapGestureMs) <= 2_500L
+                          if (!triggeredByUser || view == null || resultMsg == null) {
                             return false
                           }
                           val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                           var popupHandled = false
-                          val tempWebView = WebView(view.context).apply {
-                            webViewClient =
-                              object : WebViewClient() {
-                                private fun forwardAndCleanup(popupView: WebView?, url: String?) {
-                                  if (popupHandled) return
-                                  popupHandled = true
-                                  if (!url.isNullOrBlank() && url.startsWith("http", ignoreCase = true)) {
-                                    mainHandler.post {
-                                      if (!isDestroyed && webViewRef === view) {
-                                        view.loadUrl(url)
+                          var tempWebViewRef: WebView? = null
+                          fun destroyPopupWebView() {
+                            mainHandler.post {
+                              runCatching {
+                                tempWebViewRef?.stopLoading()
+                                tempWebViewRef?.destroy()
+                              }
+                              tempWebViewRef = null
+                            }
+                          }
+                          val tempWebView =
+                            WebView(view.context).apply {
+                              settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                userAgentString = view.settings.userAgentString
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                              }
+                              CookieManager.getInstance().setAcceptCookie(true)
+                              CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                              webViewClient =
+                                object : WebViewClient() {
+                                  private fun forwardAndCleanup(url: String?): Boolean {
+                                    if (popupHandled) return true
+                                    val candidate = url?.trim().orEmpty()
+                                    if (candidate.isEmpty() ||
+                                      candidate.equals("about:blank", ignoreCase = true) ||
+                                      candidate.startsWith("javascript:", ignoreCase = true)
+                                    ) {
+                                      // Wait for popunder JS redirect from about:blank to resolve real http(s) URL
+                                      return false
+                                    }
+                                    popupHandled = true
+                                    if (candidate.startsWith("http", ignoreCase = true)) {
+                                      mainHandler.post {
+                                        if (!isDestroyed && webViewRef === view) {
+                                          userNavigationGraceUntilMs = System.currentTimeMillis() + 10_000L
+                                          activeNavigationSiteUrl = candidate
+                                          view.loadUrl(candidate)
+                                        }
                                       }
                                     }
+                                    destroyPopupWebView()
+                                    return true
                                   }
-                                  mainHandler.post {
-                                    runCatching {
-                                      popupView?.stopLoading()
-                                      popupView?.destroy()
-                                    }
+
+                                  override fun shouldOverrideUrlLoading(
+                                    popupView: WebView?,
+                                    req: WebResourceRequest?,
+                                  ): Boolean = forwardAndCleanup(req?.url?.toString())
+
+                                  override fun onPageStarted(
+                                    popupView: WebView?,
+                                    url: String?,
+                                    favicon: Bitmap?,
+                                  ) {
+                                    forwardAndCleanup(url)
                                   }
                                 }
-
-                                override fun shouldOverrideUrlLoading(
-                                  popupView: WebView?,
-                                  req: WebResourceRequest?,
-                                ): Boolean {
-                                  forwardAndCleanup(popupView, req?.url?.toString())
-                                  return true
-                                }
-
-                                override fun onPageStarted(
-                                  popupView: WebView?,
-                                  url: String?,
-                                  favicon: Bitmap?,
-                                ) {
-                                  forwardAndCleanup(popupView, url)
-                                }
+                            }
+                          tempWebViewRef = tempWebView
+                          mainHandler.postDelayed(
+                            {
+                              if (!popupHandled) {
+                                popupHandled = true
+                                destroyPopupWebView()
                               }
-                          }
+                            },
+                            5_000L,
+                          )
                           transport.webView = tempWebView
                           resultMsg.sendToTarget()
                           return true

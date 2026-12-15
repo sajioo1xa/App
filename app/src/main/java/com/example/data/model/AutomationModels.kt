@@ -39,6 +39,7 @@ data class AutomationScrollCommand(
   val deltaY: Int,
   val targetPercent: Int,
   val clickSiteLink: Boolean = false,
+  val articleFallbackUrl: String = "",
 )
 
 data class AutomationState(
