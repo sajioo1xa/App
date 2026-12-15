@@ -145,6 +145,11 @@ fun InspectorScreen(
   onNavigateBack: () -> Unit,
 ) {
   val normalizedInitialUrl = remember(initialUrl) { AdsterraDetector.normalizeUrl(initialUrl) }
+  val isSmartlinkTarget =
+    remember(normalizedInitialUrl, expectedZoneKey) {
+      AdsterraDetector.isAdsterraUrl(normalizedInitialUrl, expectedZoneKey) ||
+        WebNavigationGuard.isPopunderOrAdUrl(normalizedInitialUrl)
+    }
   var currentUrl by remember(normalizedInitialUrl) { mutableStateOf(normalizedInitialUrl) }
   var activeNavigationSiteUrl by remember(normalizedInitialUrl) { mutableStateOf(normalizedInitialUrl) }
   var userNavigationGraceUntilMs by remember { mutableLongStateOf(0L) }
@@ -350,7 +355,15 @@ fun InspectorScreen(
     val headers =
       if (phone != null && env != null) {
         wv.settings.userAgentString = phone.userAgent
-        mapOf("Accept-Language" to env.acceptLanguage)
+        if (env.isApple) {
+          mapOf("Accept-Language" to env.acceptLanguage)
+        } else {
+          mapOf(
+            "Accept-Language" to env.acceptLanguage,
+            "Sec-CH-UA-Mobile" to "?1",
+            "Sec-CH-UA-Platform" to "\"Android\"",
+          )
+        }
       } else {
         emptyMap()
       }
@@ -366,10 +379,12 @@ fun InspectorScreen(
           val loadDispatched = AtomicBoolean(false)
           val dispatchLoad = Runnable {
             if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
+              CookieManager.getInstance().setAcceptCookie(true)
+              CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
               wv.loadUrl(urlToLoad, headers)
             }
           }
-          mainHandler.postDelayed(dispatchLoad, 250L)
+          mainHandler.postDelayed(dispatchLoad, 1500L)
           runCatching {
             CookieManager.getInstance().removeAllCookies {
               mainHandler.post(dispatchLoad)
@@ -378,6 +393,8 @@ fun InspectorScreen(
             mainHandler.post(dispatchLoad)
           }
         } else {
+          CookieManager.getInstance().setAcceptCookie(true)
+          CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
           wv.loadUrl(urlToLoad, headers)
         }
       }
@@ -805,7 +822,7 @@ fun InspectorScreen(
                       loadWithOverviewMode = true
                       builtInZoomControls = true
                       displayZoomControls = false
-                      javaScriptCanOpenWindowsAutomatically = true
+                      javaScriptCanOpenWindowsAutomatically = isSmartlinkTarget
                       setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -860,6 +877,7 @@ fun InspectorScreen(
                               hasUserGesture = hasUserClick,
                               withinUserNavigationWindow = inGraceWindow,
                               expectedZoneKey = expectedZoneKey,
+                              allowAdRedirectsOnLoad = isSmartlinkTarget,
                             )
                           if (!blocked && targetUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
@@ -984,7 +1002,10 @@ fun InspectorScreen(
                           isUserGesture: Boolean,
                           resultMsg: Message?,
                         ): Boolean {
-                          if (view == null || resultMsg == null) {
+                          val now = System.currentTimeMillis()
+                          val triggeredByUser =
+                            isSmartlinkTarget || isUserGesture || (now - lastTapGestureMs) <= 2_500L
+                          if (!triggeredByUser || view == null || resultMsg == null) {
                             return false
                           }
                           val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false

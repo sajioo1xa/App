@@ -50,6 +50,7 @@ object WebNavigationGuard {
     withinUserNavigationWindow: Boolean = false,
     expectedZoneKey: String = "",
     allowedOverrideUrl: String? = null,
+    allowAdRedirectsOnLoad: Boolean = false,
   ): Boolean {
     val trimmed = targetUrl.trim()
     if (trimmed.isEmpty()) return false
@@ -65,6 +66,14 @@ object WebNavigationGuard {
     // Manual clicks/taps and their redirect hops should always load completely
     if (hasUserGesture || withinUserNavigationWindow) {
       return false
+    }
+
+    // Prevent background popunder/ad scripts from hijacking normal websites so site ads remain visible.
+    // When running a Smartlink directly (allowAdRedirectsOnLoad = true), let Smartlink + destination load freely.
+    if (!allowAdRedirectsOnLoad &&
+      (AdsterraDetector.isAdsterraUrl(trimmed, expectedZoneKey) || isPopunderOrAdUrl(trimmed))
+    ) {
+      return true
     }
 
     if (!stayOnSite) return false

@@ -580,6 +580,11 @@ private fun LiveWatchedPhoneCard(
   var rendererCrashed by remember { mutableStateOf(false) }
   var webViewGeneration by remember { mutableIntStateOf(0) }
   var proxyAuthAttempts by remember { mutableIntStateOf(0) }
+  val isSmartlinkTarget =
+    remember(targetUrl, expectedZoneKey) {
+      AdsterraDetector.isAdsterraUrl(targetUrl, expectedZoneKey) ||
+        WebNavigationGuard.isPopunderOrAdUrl(targetUrl)
+    }
   var reportedInitialLoad by remember(slot.sessionId) { mutableStateOf(false) }
   var activeNavigationSiteUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
   var currentLoadedUrl by remember(slot.sessionId, targetUrl) { mutableStateOf(targetUrl) }
@@ -633,7 +638,16 @@ private fun LiveWatchedPhoneCard(
         null
       }
     wv.settings.userAgentString = slot.phone.userAgent
-    val headers = mapOf("Accept-Language" to env.acceptLanguage)
+    val headers =
+      if (env.isApple) {
+        mapOf("Accept-Language" to env.acceptLanguage)
+      } else {
+        mapOf(
+          "Accept-Language" to env.acceptLanguage,
+          "Sec-CH-UA-Mobile" to "?1",
+          "Sec-CH-UA-Platform" to "\"Android\"",
+        )
+      }
     val effectiveProxy = if (forceDirect) null else slot.proxy
 
     ProxyManager.applyWebViewProxy(effectiveProxy) {
@@ -646,10 +660,12 @@ private fun LiveWatchedPhoneCard(
         val loadDispatched = AtomicBoolean(false)
         val dispatchLoad = Runnable {
           if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
             wv.loadUrl(targetUrl, headers)
           }
         }
-        mainHandler.postDelayed(dispatchLoad, 250L)
+        mainHandler.postDelayed(dispatchLoad, 1500L)
         runCatching {
           CookieManager.getInstance().removeAllCookies {
             mainHandler.post(dispatchLoad)
@@ -936,7 +952,7 @@ private fun LiveWatchedPhoneCard(
                       loadWithOverviewMode = true
                       builtInZoomControls = true
                       displayZoomControls = false
-                      javaScriptCanOpenWindowsAutomatically = true
+                      javaScriptCanOpenWindowsAutomatically = isSmartlinkTarget
                       setSupportMultipleWindows(true)
                       setGeolocationEnabled(false)
                       mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -963,6 +979,7 @@ private fun LiveWatchedPhoneCard(
                               hasUserGesture = hasUserClick,
                               withinUserNavigationWindow = inClickWindow,
                               expectedZoneKey = expectedZoneKey,
+                              allowAdRedirectsOnLoad = isSmartlinkTarget,
                             )
                           if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
@@ -1124,7 +1141,10 @@ private fun LiveWatchedPhoneCard(
                           isUserGesture: Boolean,
                           resultMsg: Message?,
                         ): Boolean {
-                          if (view == null || resultMsg == null) {
+                          val now = System.currentTimeMillis()
+                          val allowed =
+                            isSmartlinkTarget || isUserGesture || now <= automationClickGraceUntilMs
+                          if (!allowed || view == null || resultMsg == null) {
                             return false
                           }
                           val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
