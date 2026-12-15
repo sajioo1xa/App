@@ -408,6 +408,27 @@ class AdsterraDetectorTest {
         hasUserGesture = true,
       )
     )
+    // HTTP 3xx redirects (custom Smartlink / shortener hops) are always allowed
+    assertFalse(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://www.revenuecpmgate.com/smartlink?id=77",
+        siteUrl = "https://short.link/go",
+        stayOnSite = false,
+        hasUserGesture = false,
+        allowAdRedirectsOnLoad = false,
+        isRedirect = true,
+      )
+    )
+    // Scripts cannot blank an already-loaded website via about:blank
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "about:blank",
+        siteUrl = siteUrl,
+        stayOnSite = false,
+        hasUserGesture = false,
+        allowAdRedirectsOnLoad = false,
+      )
+    )
 
     // Manual user tap/click allows external redirects & popunders
     assertFalse(

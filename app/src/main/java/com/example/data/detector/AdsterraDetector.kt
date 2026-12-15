@@ -50,6 +50,7 @@ object AdsterraDetector {
       "effectivegatecpm.com",
       "profitabledisplaynetwork.com",
       "profitableratecpm.com",
+      "revenuecpmgate.com",
       "topcreativeformat.com",
       "adsterra.com",
       "adsterratech.com",
@@ -62,6 +63,11 @@ object AdsterraDetector {
       "syndication.realsrv.com",
       "displayvertising.com",
       "preferencenews.com",
+      "wayfarerorthodox.com",
+      "luglawhaulsano.com",
+      "otieu.com",
+      "glimtors.net",
+      "surferpocket.com",
     )
 
   private val SCRIPT_SRC_REGEX =

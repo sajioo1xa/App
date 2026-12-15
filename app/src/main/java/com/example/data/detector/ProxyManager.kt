@@ -264,26 +264,57 @@ object ProxyManager {
       }
     }
 
+  private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+  @Volatile private var lastAppliedProxyRule: String? = null
+
   fun isWebViewProxySupported(): Boolean =
     WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
 
   fun applyWebViewProxy(proxy: ProxyEntity?, onComplete: () -> Unit) {
     if (!isWebViewProxySupported()) {
-      onComplete()
+      mainHandler.post { onComplete() }
       return
     }
+    val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun finishOnce() {
+      if (completed.compareAndSet(false, true)) {
+        mainHandler.post { onComplete() }
+      }
+    }
+    // Guarantee loadUrl is never stalled if Chromium WebView drops/delays ProxyController callback
+    mainHandler.postDelayed({ finishOnce() }, 500L)
+
     try {
       val controller = ProxyController.getInstance()
-      if (proxy == null || proxy.host.isBlank() || proxy.port !in 1..65535) {
-        controller.clearProxyOverride(directExecutor, Runnable { onComplete() })
+      val isDirect = proxy == null || proxy.host.isBlank() || proxy.port !in 1..65535
+      if (isDirect) {
+        if (lastAppliedProxyRule == null) {
+          finishOnce()
+          return
+        }
+        lastAppliedProxyRule = null
+        controller.clearProxyOverride(
+          Executor { r -> mainHandler.post(r) },
+          Runnable { finishOnce() },
+        )
       } else {
-        val scheme = ProxyProtocol.fromName(proxy.protocol).scheme
+        val scheme = ProxyProtocol.fromName(proxy!!.protocol).scheme
         val rule = "$scheme://${proxy.host.trim()}:${proxy.port}"
+        if (lastAppliedProxyRule == rule) {
+          finishOnce()
+          return
+        }
+        lastAppliedProxyRule = rule
         val config = ProxyConfig.Builder().addProxyRule(rule).build()
-        controller.setProxyOverride(config, directExecutor, Runnable { onComplete() })
+        controller.setProxyOverride(
+          config,
+          Executor { r -> mainHandler.post(r) },
+          Runnable { finishOnce() },
+        )
       }
     } catch (_: Throwable) {
-      onComplete()
+      lastAppliedProxyRule = null
+      finishOnce()
     }
   }
 }

@@ -674,6 +674,7 @@ private fun LiveWatchedPhoneCard(
       isDestroyed = true
       runCatching { envScriptHandler?.remove() }
       mainHandler.removeCallbacksAndMessages(null)
+      ProxyManager.applyWebViewProxy(null) {}
     }
   }
 
@@ -704,17 +705,28 @@ private fun LiveWatchedPhoneCard(
         null
       }
     wv.settings.userAgentString = slot.phone.userAgent
-    val headers =
-      if (env.isApple) {
-        mapOf("Accept-Language" to env.acceptLanguage)
-      } else {
-        mapOf(
-          "Accept-Language" to env.acceptLanguage,
-          "Sec-CH-UA-Mobile" to "?1",
-          "Sec-CH-UA-Platform" to "\"Android\"",
-        )
-      }
+    val headers = mapOf("Accept-Language" to env.acceptLanguage)
     val effectiveProxy = if (forceDirect) null else slot.proxy
+    val loadSessionToken = slot.sessionId
+
+    val timeoutRunnable = Runnable {
+      if (!isDestroyed &&
+        webViewRef === wv &&
+        slot.sessionId == loadSessionToken &&
+        isLoading &&
+        pageProgress <= 15 &&
+        pageError == null
+      ) {
+        isLoading = false
+        pageError =
+          if (effectiveProxy != null) {
+            "Timed out loading via proxy ${effectiveProxy.label}. Proxy may be offline or slow."
+          } else {
+            "Website took too long to respond. Check connection or tap Retry."
+          }
+      }
+    }
+    mainHandler.postDelayed(timeoutRunnable, 25_000L)
 
     ProxyManager.applyWebViewProxy(effectiveProxy) {
       mainHandler.post {
@@ -722,7 +734,6 @@ private fun LiveWatchedPhoneCard(
         wv.clearCache(false)
         wv.clearFormData()
         wv.clearHistory()
-        runCatching { WebStorage.getInstance().deleteAllData() }
         val loadDispatched = AtomicBoolean(false)
         val dispatchLoad = Runnable {
           if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
@@ -731,7 +742,7 @@ private fun LiveWatchedPhoneCard(
             wv.loadUrl(targetUrl, headers)
           }
         }
-        mainHandler.postDelayed(dispatchLoad, 1500L)
+        mainHandler.postDelayed(dispatchLoad, 350L)
         runCatching {
           CookieManager.getInstance().removeAllCookies {
             mainHandler.post(dispatchLoad)
@@ -997,7 +1008,6 @@ private fun LiveWatchedPhoneCard(
                   isDestroyed = false
                   WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.WHITE)
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     isNestedScrollingEnabled = false
                     isFocusable = true
                     isFocusableInTouchMode = true
@@ -1039,6 +1049,9 @@ private fun LiveWatchedPhoneCard(
                           val now = System.currentTimeMillis()
                           val hasUserClick = request.hasGesture()
                           val inClickWindow = now <= automationClickGraceUntilMs
+                          val isHttpRedirect =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.isRedirect
+                            else false
                           val blocked =
                             WebNavigationGuard.shouldBlockMainFrameNavigation(
                               targetUrl = navUrl,
@@ -1048,6 +1061,7 @@ private fun LiveWatchedPhoneCard(
                               withinUserNavigationWindow = inClickWindow,
                               expectedZoneKey = expectedZoneKey,
                               allowAdRedirectsOnLoad = isSmartlinkTarget,
+                              isRedirect = isHttpRedirect,
                             )
                           if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
@@ -1172,8 +1186,13 @@ private fun LiveWatchedPhoneCard(
                           error: SslError?,
                         ) {
                           handler?.cancel()
-                          isLoading = false
-                          pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
+                          val failingUrl = error?.url.orEmpty()
+                          if (failingUrl.isNotBlank() &&
+                            WebNavigationGuard.isSameSite(failingUrl, activeNavigationSiteUrl)
+                          ) {
+                            isLoading = false
+                            pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
+                          }
                         }
 
                         override fun onReceivedHttpAuthRequest(
@@ -1319,7 +1338,6 @@ private fun LiveWatchedPhoneCard(
                   }
                 },
                 onRelease = { view ->
-                  mainHandler.removeCallbacksAndMessages(null)
                   if (webViewRef === view) webViewRef = null
                   (view.parent as? ViewGroup)?.removeView(view)
                   runCatching {
@@ -1330,6 +1348,29 @@ private fun LiveWatchedPhoneCard(
                 },
                 modifier = Modifier.fillMaxSize().testTag("automation_live_webview"),
               )
+            }
+
+            if (isLoading && pageError == null && pageProgress < 25) {
+              Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.align(Alignment.Center).padding(16.dp),
+              ) {
+                Text(
+                  text =
+                    buildString {
+                      append("Loading website (${pageProgress}%)")
+                      if (slot.proxy != null && !bypassProxyForLiveView) {
+                        append(" via ${slot.proxy.label}")
+                      }
+                      append("…")
+                    },
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+              }
             }
 
             if (pageError != null) {

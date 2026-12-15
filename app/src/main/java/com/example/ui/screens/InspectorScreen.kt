@@ -358,15 +358,7 @@ fun InspectorScreen(
     val headers =
       if (phone != null && env != null) {
         wv.settings.userAgentString = phone.userAgent
-        if (env.isApple) {
-          mapOf("Accept-Language" to env.acceptLanguage)
-        } else {
-          mapOf(
-            "Accept-Language" to env.acceptLanguage,
-            "Sec-CH-UA-Mobile" to "?1",
-            "Sec-CH-UA-Platform" to "\"Android\"",
-          )
-        }
+        mapOf("Accept-Language" to env.acceptLanguage)
       } else {
         emptyMap()
       }
@@ -378,7 +370,6 @@ fun InspectorScreen(
           wv.clearCache(false)
           wv.clearFormData()
           wv.clearHistory()
-          runCatching { WebStorage.getInstance().deleteAllData() }
           val loadDispatched = AtomicBoolean(false)
           val dispatchLoad = Runnable {
             if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
@@ -387,7 +378,7 @@ fun InspectorScreen(
               wv.loadUrl(urlToLoad, headers)
             }
           }
-          mainHandler.postDelayed(dispatchLoad, 1500L)
+          mainHandler.postDelayed(dispatchLoad, 350L)
           runCatching {
             CookieManager.getInstance().removeAllCookies {
               mainHandler.post(dispatchLoad)
@@ -804,7 +795,6 @@ fun InspectorScreen(
                   isDestroyed = false
                   WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.WHITE)
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     isFocusable = true
                     isFocusableInTouchMode = true
                     layoutParams =
@@ -872,6 +862,9 @@ fun InspectorScreen(
                           val now = System.currentTimeMillis()
                           val hasUserClick = request.hasGesture() || (now - lastTapGestureMs) <= 2_500L
                           val inGraceWindow = now <= userNavigationGraceUntilMs
+                          val isHttpRedirect =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.isRedirect
+                            else false
                           // Allow all HTTP/HTTPS websites, Smartlinks, and redirect chains; only block external app schemes
                           val blocked =
                             WebNavigationGuard.shouldBlockMainFrameNavigation(
@@ -882,6 +875,7 @@ fun InspectorScreen(
                               withinUserNavigationWindow = inGraceWindow,
                               expectedZoneKey = expectedZoneKey,
                               allowAdRedirectsOnLoad = isSmartlinkTarget,
+                              isRedirect = isHttpRedirect,
                             )
                           if (!blocked && targetUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
@@ -957,8 +951,13 @@ fun InspectorScreen(
                           error: SslError?,
                         ) {
                           handler?.cancel()
-                          isLoading = false
-                          pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
+                          val failingUrl = error?.url.orEmpty()
+                          if (failingUrl.isNotBlank() &&
+                            WebNavigationGuard.isSameSite(failingUrl, activeNavigationSiteUrl)
+                          ) {
+                            isLoading = false
+                            pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
+                          }
                         }
 
                         override fun onReceivedHttpAuthRequest(
@@ -1122,7 +1121,6 @@ fun InspectorScreen(
                   }
                 },
                 onRelease = { view ->
-                  mainHandler.removeCallbacksAndMessages(null)
                   if (webViewRef === view) {
                     webViewRef = null
                   }
@@ -1136,6 +1134,56 @@ fun InspectorScreen(
                 },
                 modifier = Modifier.fillMaxSize().testTag("inspector_webview"),
               )
+            }
+
+            if (pageError != null) {
+              Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                modifier = Modifier.fillMaxSize(),
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxSize().padding(24.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center,
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(40.dp),
+                  )
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Text(
+                    text = pageError ?: "Failed to load website",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                  Spacer(modifier = Modifier.height(12.dp))
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                      onClick = {
+                        pageError = null
+                        prepareAndLoadUrl(webViewRef, currentUrl, activePhone, effectiveProxy)
+                      },
+                    ) {
+                      Icon(Icons.Filled.Refresh, contentDescription = null)
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text("Retry")
+                    }
+                    OutlinedButton(
+                      onClick = {
+                        runCatching {
+                          context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
+                        }
+                      },
+                    ) {
+                      Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                      Spacer(modifier = Modifier.width(6.dp))
+                      Text("Open Chrome")
+                    }
+                  }
+                }
+              }
             }
           }
         }

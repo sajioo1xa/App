@@ -178,22 +178,15 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     val activePhone = state.activePhone
     val dedicated =
       activePhone?.assignedProxyId?.let { id -> state.proxies.firstOrNull { it.id == id } }
-    if (dedicated != null) {
-      ProxyManager.applyWebViewProxy(dedicated) {}
-      return
-    }
-    if (!state.autoRotatePool) {
-      ProxyManager.applyWebViewProxy(state.activeProxy) {}
+    if (dedicated != null || !state.autoRotatePool) {
       return
     }
     val current = state.activeProxy
     if (current != null && current.mode == ProxyMode.STICKY.name) {
-      ProxyManager.applyWebViewProxy(current) {}
       return
     }
     viewModelScope.launch {
-      val rotated = repository.rotateToNextRotatingProxy()
-      ProxyManager.applyWebViewProxy(rotated ?: current) {}
+      repository.rotateToNextRotatingProxy()
     }
   }
 

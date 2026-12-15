@@ -51,10 +51,16 @@ object WebNavigationGuard {
     expectedZoneKey: String = "",
     allowedOverrideUrl: String? = null,
     allowAdRedirectsOnLoad: Boolean = false,
+    isRedirect: Boolean = false,
   ): Boolean {
     val trimmed = targetUrl.trim()
     if (trimmed.isEmpty()) return false
-    if (trimmed.equals("about:blank", ignoreCase = true)) return false
+    if (trimmed.equals("about:blank", ignoreCase = true)) {
+      // Prevent scripts on an already-loaded website from blanking the main WebView via about:blank
+      return !allowAdRedirectsOnLoad &&
+        !hasUserGesture &&
+        siteUrl.startsWith("http", ignoreCase = true)
+    }
     if (!allowedOverrideUrl.isNullOrBlank() && trimmed == allowedOverrideUrl) return false
 
     val scheme = runCatching { URI(trimmed).scheme?.lowercase().orEmpty() }.getOrDefault("")
@@ -63,8 +69,8 @@ object WebNavigationGuard {
       return true
     }
 
-    // Manual clicks/taps and their redirect hops should always load completely
-    if (hasUserGesture || withinUserNavigationWindow) {
+    // Manual clicks/taps, their redirect hops, and HTTP 3xx server redirects (Smartlinks/shorteners) always load
+    if (hasUserGesture || withinUserNavigationWindow || isRedirect) {
       return false
     }
 
@@ -342,8 +348,11 @@ object WebNavigationGuard {
       "effectivegatecpm",
       "highperformanceformat",
       "profitableratecpm",
+      "revenuecpmgate",
       "topcreativeformat",
       "gatecpm",
+      "wayfarerorthodox",
+      "luglawhaulsano",
       "popunder",
       "popads",
       "popcash",
