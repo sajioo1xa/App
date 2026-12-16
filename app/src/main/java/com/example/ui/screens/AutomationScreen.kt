@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -105,6 +106,7 @@ import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.ProxyManager
 import com.example.data.detector.WebNavigationGuard
 import com.example.data.model.AdStatus
+import com.example.data.model.AutomationDeviceMode
 import com.example.data.model.AutomationPhoneSlot
 import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
@@ -131,6 +133,7 @@ fun AutomationScreen(
     minDurationSec: Int,
     maxDurationSec: Int,
     autoScroll: Boolean,
+    deviceMode: AutomationDeviceMode,
   ) -> Unit,
   onStopAutomation: () -> Unit,
   onWatchSlot: (Int) -> Unit,
@@ -179,6 +182,9 @@ fun AutomationScreen(
   }
   var autoScroll by remember(automationState.config.autoScroll) {
     mutableStateOf(automationState.config.autoScroll)
+  }
+  var deviceMode by remember(automationState.config.deviceMode) {
+    mutableStateOf(automationState.config.deviceMode)
   }
   var showWebsiteDropdown by remember { mutableStateOf(false) }
   var showLiveBrowser by remember { mutableStateOf(true) }
@@ -428,6 +434,39 @@ fun AutomationScreen(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Text(
+                text = "Traffic Device Mode",
+                style = MaterialTheme.typography.labelLarge,
+              )
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                listOf(
+                  Triple(AutomationDeviceMode.ANDROID_ONLY, "Android Only", Icons.Filled.PhoneAndroid to "android"),
+                  Triple(AutomationDeviceMode.DESKTOP_ONLY, "Desktop Only", Icons.Filled.Computer to "desktop"),
+                  Triple(AutomationDeviceMode.MIXED, "Both (Mix)", Icons.Filled.Autorenew to "mixed"),
+                ).forEach { (mode, label, iconAndTag) ->
+                  val (icon, tag) = iconAndTag
+                  FilterChip(
+                    selected = deviceMode == mode,
+                    enabled = !automationState.isRunning,
+                    onClick = { deviceMode = mode },
+                    leadingIcon = {
+                      Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("auto_device_mode_$tag"),
+                  )
+                }
+              }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
                 text = "Random Stay Time (then auto-close & open new phone)",
                 style = MaterialTheme.typography.labelLarge,
               )
@@ -544,6 +583,7 @@ fun AutomationScreen(
                     durationPreset.first,
                     durationPreset.second,
                     autoScroll,
+                    deviceMode,
                   )
                 }
               },
@@ -571,7 +611,11 @@ fun AutomationScreen(
                   if (automationState.isRunning) {
                     "Stop Automation (${automationState.activeSlots.size} Running)"
                   } else {
-                    "Start $concurrentCount Random Phones"
+                    when (deviceMode) {
+                      AutomationDeviceMode.ANDROID_ONLY -> "Start $concurrentCount Android Phones"
+                      AutomationDeviceMode.DESKTOP_ONLY -> "Start $concurrentCount Desktop Browsers"
+                      AutomationDeviceMode.MIXED -> "Start $concurrentCount Mixed (Android + Desktop)"
+                    }
                   },
                 fontWeight = FontWeight.Bold,
               )

@@ -9,6 +9,7 @@ import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
 import com.example.data.model.AutomationConfig
+import com.example.data.model.AutomationDeviceMode
 import com.example.data.model.AutomationPhoneSlot
 import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
@@ -151,7 +152,12 @@ class AutomationController(
     val stickyToMarkUsed = mutableListOf<Pair<Long, String>>()
 
     repeat(cleanConfig.concurrentCount) { slotIdx ->
-      val picked = pickRandomPhone(phones, usedPhoneIds)
+      val picked =
+        pickRandomPhone(
+          allPhones = phones,
+          excludeIds = usedPhoneIds,
+          deviceMode = cleanConfig.deviceMode,
+        )
       usedPhoneIds.add(picked.id)
       val phone = PhonePresets.withUniqueSessionUserAgent(picked)
       val proxy =
@@ -468,7 +474,12 @@ class AutomationController(
           .mapNotNull { it.proxy?.id }
           .toSet()
 
-      val nextPicked = pickRandomPhone(allPhones, activeOtherPhoneIds)
+      val nextPicked =
+        pickRandomPhone(
+          allPhones = allPhones,
+          excludeIds = activeOtherPhoneIds,
+          deviceMode = config.deviceMode,
+        )
       val nextPhone = PhonePresets.withUniqueSessionUserAgent(nextPicked)
       val nextProxy =
         pickDistinctProxyForSlot(
@@ -550,15 +561,33 @@ class AutomationController(
       excludeIds: Set<Long>,
       random: Random = Random,
       preferDesktop: Boolean? = null,
+      deviceMode: AutomationDeviceMode = AutomationDeviceMode.MIXED,
     ): PhoneProfileEntity {
-      val candidates = allPhones.filter { it.id !in excludeIds }
-      val pool = candidates.ifEmpty { allPhones }
-      val desktopPool = pool.filter { PhonePresets.isDesktopProfile(it) }
-      val mobilePool = pool.filterNot { PhonePresets.isDesktopProfile(it) }
-      if (desktopPool.isNotEmpty() && mobilePool.isNotEmpty()) {
-        val chooseDesktop = preferDesktop ?: (random.nextInt(100) < 35)
-        val chosenPool = if (chooseDesktop) desktopPool else mobilePool
-        return chosenPool[random.nextInt(chosenPool.size)]
+      val modeFiltered =
+        when (deviceMode) {
+          AutomationDeviceMode.ANDROID_ONLY ->
+            allPhones.filter {
+              !PhonePresets.isDesktopProfile(it) &&
+                !it.osVersion.startsWith("iOS", ignoreCase = true) &&
+                !it.brand.equals("Apple", ignoreCase = true)
+            }.ifEmpty {
+              allPhones.filterNot { PhonePresets.isDesktopProfile(it) }
+            }
+          AutomationDeviceMode.DESKTOP_ONLY ->
+            allPhones.filter { PhonePresets.isDesktopProfile(it) }
+          AutomationDeviceMode.MIXED -> allPhones
+        }.ifEmpty { allPhones }
+
+      val candidates = modeFiltered.filter { it.id !in excludeIds }
+      val pool = candidates.ifEmpty { modeFiltered }
+      if (deviceMode == AutomationDeviceMode.MIXED) {
+        val desktopPool = pool.filter { PhonePresets.isDesktopProfile(it) }
+        val mobilePool = pool.filterNot { PhonePresets.isDesktopProfile(it) }
+        if (desktopPool.isNotEmpty() && mobilePool.isNotEmpty()) {
+          val chooseDesktop = preferDesktop ?: (random.nextInt(100) < 35)
+          val chosenPool = if (chooseDesktop) desktopPool else mobilePool
+          return chosenPool[random.nextInt(chosenPool.size)]
+        }
       }
       return pool[random.nextInt(pool.size)]
     }

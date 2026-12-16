@@ -3,6 +3,12 @@ package com.example.data.model
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 
+enum class AutomationDeviceMode(val label: String) {
+  ANDROID_ONLY("Android Only"),
+  DESKTOP_ONLY("Desktop Only"),
+  MIXED("Both (Mix)"),
+}
+
 data class AutomationConfig(
   val targetWebsiteId: Long? = null,
   val targetWebsiteName: String = "",
@@ -12,6 +18,7 @@ data class AutomationConfig(
   val minDurationSec: Int = 60,
   val maxDurationSec: Int = 180,
   val autoScroll: Boolean = true,
+  val deviceMode: AutomationDeviceMode = AutomationDeviceMode.MIXED,
 )
 
 data class AutomationPhoneSlot(

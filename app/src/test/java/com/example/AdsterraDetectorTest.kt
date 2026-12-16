@@ -8,6 +8,7 @@ import com.example.data.detector.WebNavigationGuard
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
+import com.example.data.model.AutomationDeviceMode
 import com.example.data.model.ProxyMode
 import com.example.data.model.ProxyProtocol
 import com.example.ui.AutomationController
@@ -879,5 +880,77 @@ class AdsterraDetectorTest {
     val picked = (1..30).map { AutomationController.pickRandomPhone(pool, emptySet(), Random(it)) }
     assertTrue(picked.any { PhonePresets.isDesktopProfile(it) })
     assertTrue(picked.any { !PhonePresets.isDesktopProfile(it) })
+  }
+
+  @Test
+  fun automationController_respectsSelectedDeviceMode() {
+    val android =
+      PhoneProfileEntity(
+        id = 1L,
+        label = "Pixel 9",
+        brand = "Google",
+        model = "Pixel 9",
+        osVersion = "Android 15",
+        userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36",
+        viewportWidth = 412,
+        viewportHeight = 915,
+      )
+    val iphone =
+      PhoneProfileEntity(
+        id = 2L,
+        label = "iPhone 15 Pro",
+        brand = "Apple",
+        model = "iPhone 15 Pro",
+        osVersion = "iOS 17.5",
+        userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+        viewportWidth = 393,
+        viewportHeight = 852,
+      )
+    val desktop =
+      PhoneProfileEntity(
+        id = 3L,
+        label = "Windows 11 Chrome",
+        brand = "Windows",
+        model = "Desktop Chrome",
+        osVersion = "Windows 11",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36",
+        viewportWidth = 1920,
+        viewportHeight = 1080,
+      )
+    val pool = listOf(android, iphone, desktop)
+
+    val androidOnlyPicks =
+      (1..20).map {
+        AutomationController.pickRandomPhone(
+          allPhones = pool,
+          excludeIds = emptySet(),
+          random = Random(it),
+          deviceMode = AutomationDeviceMode.ANDROID_ONLY,
+        )
+      }
+    assertTrue(androidOnlyPicks.all { it.id == 1L })
+
+    val desktopOnlyPicks =
+      (1..20).map {
+        AutomationController.pickRandomPhone(
+          allPhones = pool,
+          excludeIds = emptySet(),
+          random = Random(it),
+          deviceMode = AutomationDeviceMode.DESKTOP_ONLY,
+        )
+      }
+    assertTrue(desktopOnlyPicks.all { PhonePresets.isDesktopProfile(it) && it.id == 3L })
+
+    val mixedPicks =
+      (1..40).map {
+        AutomationController.pickRandomPhone(
+          allPhones = pool,
+          excludeIds = emptySet(),
+          random = Random(it),
+          deviceMode = AutomationDeviceMode.MIXED,
+        )
+      }
+    assertTrue(mixedPicks.any { PhonePresets.isDesktopProfile(it) })
+    assertTrue(mixedPicks.any { !PhonePresets.isDesktopProfile(it) })
   }
 }

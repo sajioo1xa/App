@@ -15,6 +15,7 @@ import com.example.data.local.ScanLogEntity
 import com.example.data.local.WebsiteEntity
 import com.example.data.model.AdStatus
 import com.example.data.model.AutomationConfig
+import com.example.data.model.AutomationDeviceMode
 import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
 import com.example.data.model.ProxyMode
@@ -514,6 +515,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     minDurationSec: Int,
     maxDurationSec: Int,
     autoScroll: Boolean,
+    deviceMode: AutomationDeviceMode = AutomationDeviceMode.MIXED,
   ) {
     val normalized = AdsterraDetector.normalizeUrl(url)
     if (normalized.isBlank()) {
@@ -534,6 +536,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
         minDurationSec = minDurationSec,
         maxDurationSec = maxDurationSec,
         autoScroll = autoScroll,
+        deviceMode = deviceMode,
       )
     automationController.start(
       scope = viewModelScope,
@@ -541,7 +544,7 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
       phonesProvider = { uiState.value.phoneProfiles },
       proxiesProvider = { uiState.value.proxies },
     )
-    toastMessage.value = "Automation started: $concurrentCount random phones running"
+    toastMessage.value = "Automation started (${deviceMode.label}): $concurrentCount running"
   }
 
   fun stopAutomation() {
