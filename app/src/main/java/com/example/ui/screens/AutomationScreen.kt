@@ -197,6 +197,20 @@ fun AutomationScreen(
     automationState.activeSlots.getOrNull(automationState.watchedSlotIndex)
       ?: automationState.activeSlots.firstOrNull()
 
+  DisposableEffect(automationState.isRunning, watchedSlot != null, showLiveBrowser) {
+    val active = automationState.isRunning && watchedSlot != null && showLiveBrowser
+    onWatchedWebViewActiveChanged(active)
+    onDispose {
+      onWatchedWebViewActiveChanged(false)
+    }
+  }
+
+  DisposableEffect(automationState.isRunning) {
+    onDispose {
+      ProxyManager.applyWebViewProxy(null) {}
+    }
+  }
+
   BoxWithConstraints(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
@@ -662,19 +676,11 @@ private fun LiveWatchedPhoneCard(
   var automationClickGraceUntilMs by remember(slot.sessionId) { mutableLongStateOf(0L) }
   var awaitingPopunderResult by remember(slot.sessionId) { mutableStateOf(false) }
 
-  DisposableEffect(showLiveBrowser) {
-    onWebViewActiveChanged(showLiveBrowser)
-    onDispose {
-      onWebViewActiveChanged(false)
-    }
-  }
-
   DisposableEffect(Unit) {
     onDispose {
       isDestroyed = true
       runCatching { envScriptHandler?.remove() }
       mainHandler.removeCallbacksAndMessages(null)
-      ProxyManager.applyWebViewProxy(null) {}
     }
   }
 
@@ -968,13 +974,13 @@ private fun LiveWatchedPhoneCard(
           }
         }
 
-        if (isLoading) {
-          LinearProgressIndicator(
-            progress = { (pageProgress / 100f).coerceIn(0.08f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(3.dp),
-          )
-        } else {
-          Spacer(modifier = Modifier.height(3.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+          if (isLoading) {
+            LinearProgressIndicator(
+              progress = { (pageProgress / 100f).coerceIn(0.08f, 1f) },
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
         }
 
         Box(
@@ -1052,6 +1058,27 @@ private fun LiveWatchedPhoneCard(
                           val isHttpRedirect =
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.isRedirect
                             else false
+                          val hasRendered = reportedInitialLoad || pageProgress >= 45
+
+                          // If automated 10s Popunder test triggered a popunder/external navigation on a normal site,
+                          // record the opened popunder without replacing the visible website on screen.
+                          if (!isSmartlinkTarget &&
+                            awaitingPopunderResult &&
+                            inClickWindow &&
+                            navUrl.startsWith("http", ignoreCase = true) &&
+                            !WebNavigationGuard.isSameSite(navUrl, targetUrl)
+                          ) {
+                            awaitingPopunderResult = false
+                            val shortUrl =
+                              navUrl.removePrefix("https://").removePrefix("http://").take(34)
+                            onReportPopunderResult(
+                              slot.sessionId,
+                              "Popunder opened: $shortUrl",
+                              navUrl,
+                            )
+                            return true
+                          }
+
                           val blocked =
                             WebNavigationGuard.shouldBlockMainFrameNavigation(
                               targetUrl = navUrl,
@@ -1062,6 +1089,7 @@ private fun LiveWatchedPhoneCard(
                               expectedZoneKey = expectedZoneKey,
                               allowAdRedirectsOnLoad = isSmartlinkTarget,
                               isRedirect = isHttpRedirect,
+                              hasRenderedMainPage = hasRendered,
                             )
                           if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
@@ -1282,8 +1310,6 @@ private fun LiveWatchedPhoneCard(
                                     if (candidate.startsWith("http", ignoreCase = true)) {
                                       mainHandler.post {
                                         if (!isDestroyed && webViewRef === view) {
-                                          automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
-                                          activeNavigationSiteUrl = candidate
                                           if (awaitingPopunderResult) {
                                             awaitingPopunderResult = false
                                             val shortUrl =
@@ -1297,7 +1323,13 @@ private fun LiveWatchedPhoneCard(
                                               candidate,
                                             )
                                           }
-                                          view.loadUrl(candidate)
+                                          // Load popup in main WebView for Smartlinks or real user taps;
+                                          // keep visible site intact during automated 10s Popunder probes.
+                                          if (isSmartlinkTarget || isUserGesture) {
+                                            automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
+                                            activeNavigationSiteUrl = candidate
+                                            view.loadUrl(candidate)
+                                          }
                                         }
                                       }
                                     }

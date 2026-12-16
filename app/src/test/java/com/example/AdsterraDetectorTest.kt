@@ -429,6 +429,18 @@ class AdsterraDetectorTest {
         allowAdRedirectsOnLoad = false,
       )
     )
+    // Post-render unclicked cross-origin JS redirects (unknown rotating ad domains) are blocked
+    assertTrue(
+      WebNavigationGuard.shouldBlockMainFrameNavigation(
+        targetUrl = "https://unknown-rotator-cdn.xyz/lander",
+        siteUrl = siteUrl,
+        stayOnSite = false,
+        hasUserGesture = false,
+        allowAdRedirectsOnLoad = false,
+        isRedirect = false,
+        hasRenderedMainPage = true,
+      )
+    )
 
     // Manual user tap/click allows external redirects & popunders
     assertFalse(

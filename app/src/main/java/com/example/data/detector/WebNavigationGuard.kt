@@ -52,6 +52,7 @@ object WebNavigationGuard {
     allowedOverrideUrl: String? = null,
     allowAdRedirectsOnLoad: Boolean = false,
     isRedirect: Boolean = false,
+    hasRenderedMainPage: Boolean = false,
   ): Boolean {
     val trimmed = targetUrl.trim()
     if (trimmed.isEmpty()) return false
@@ -79,6 +80,11 @@ object WebNavigationGuard {
     if (!allowAdRedirectsOnLoad &&
       (AdsterraDetector.isAdsterraUrl(trimmed, expectedZoneKey) || isPopunderOrAdUrl(trimmed))
     ) {
+      return true
+    }
+
+    // Once a normal website has visibly rendered, block unclicked cross-origin JS redirects (rotating ad hijacks)
+    if (!allowAdRedirectsOnLoad && hasRenderedMainPage && !isSameSite(trimmed, siteUrl)) {
       return true
     }
 

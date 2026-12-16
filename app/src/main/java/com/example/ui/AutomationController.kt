@@ -334,11 +334,6 @@ class AutomationController(
         val effectiveLoadedAtSec: Int? =
           if (liveWatchedWebViewActive && _state.value.watchedSlotIndex == slotIndex) {
             browserLoadedElapsedSec
-              ?: if (scanLoadedValue != null && elapsed >= (slot.totalDurationSec - 13).coerceAtLeast(15)) {
-                scanLoadedValue
-              } else {
-                null
-              }
           } else {
             scanLoadedValue
           }

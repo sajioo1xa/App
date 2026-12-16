@@ -876,6 +876,7 @@ fun InspectorScreen(
                               expectedZoneKey = expectedZoneKey,
                               allowAdRedirectsOnLoad = isSmartlinkTarget,
                               isRedirect = isHttpRedirect,
+                              hasRenderedMainPage = !isLoading || pageProgress >= 45,
                             )
                           if (!blocked && targetUrl.startsWith("http", ignoreCase = true)) {
                             if (hasUserClick) {
