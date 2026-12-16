@@ -45,12 +45,27 @@ class InspectorRepository(
 
       if (seedTenThousand) {
         val currentCount = phoneProfileDao.count()
-        val remaining = (10_000 - currentCount).coerceAtLeast(0)
+        val remaining = (12_000 - currentCount).coerceAtLeast(0)
         if (remaining > 0) {
           val mixedBatch =
             PhonePresets.generateBatchProfiles(count = remaining, startingNumber = currentCount)
           phoneProfileDao.insertAllChunked(mixedBatch)
         }
+      }
+    }
+  }
+
+  suspend fun ensureDesktopMixSeeded() {
+    withContext(Dispatchers.IO) {
+      val currentCount = phoneProfileDao.count()
+      val desktopDefaults =
+        PhonePresets.defaultProfiles().filter { PhonePresets.isDesktopProfile(it) }
+      if (currentCount > 0 && currentCount < 10_500) {
+        phoneProfileDao.insertAll(desktopDefaults)
+        val afterDefaults = phoneProfileDao.count()
+        val desktopBatch =
+          PhonePresets.generateDesktopProfiles(count = 3_000, startingNumber = afterDefaults)
+        phoneProfileDao.insertAllChunked(desktopBatch)
       }
     }
   }
@@ -103,8 +118,8 @@ class InspectorRepository(
         model = model.trim().ifEmpty { "Device" },
         osVersion = osVersion.trim().ifEmpty { "Android 14" },
         userAgent = ua,
-        viewportWidth = viewportWidth.coerceIn(280, 600),
-        viewportHeight = viewportHeight.coerceIn(480, 1200),
+        viewportWidth = viewportWidth.coerceIn(280, 3840),
+        viewportHeight = viewportHeight.coerceIn(480, 2160),
         locale = locale.trim().ifEmpty { "en-US" },
         cleanSession = cleanSession,
         isActive = false,

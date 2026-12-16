@@ -181,14 +181,27 @@ object AdsterraDetector {
             val langOnly = locale.substringBefore("-").ifBlank { "en" }
             "$locale,$langOnly;q=0.9,en;q=0.8"
           }
-        val isIos = userAgent.contains("iPhone", ignoreCase = true)
+        val lowerUa = userAgent.lowercase()
+        val isDesktopUa =
+          lowerUa.contains("windows nt") ||
+            lowerUa.contains("macintosh") ||
+            lowerUa.contains("x11; linux")
+        val isIos = lowerUa.contains("iphone") || lowerUa.contains("ipad")
+        val secChPlatform =
+          when {
+            lowerUa.contains("windows nt") -> "\"Windows\""
+            lowerUa.contains("macintosh") -> "\"macOS\""
+            lowerUa.contains("x11; linux") -> "\"Linux\""
+            isIos -> "\"iOS\""
+            else -> "\"Android\""
+          }
         val request =
           Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Accept-Language", acceptLang)
-            .header("Sec-CH-UA-Mobile", "?1")
-            .header("Sec-CH-UA-Platform", if (isIos) "\"iOS\"" else "\"Android\"")
+            .header("Sec-CH-UA-Mobile", if (isDesktopUa) "?0" else "?1")
+            .header("Sec-CH-UA-Platform", secChPlatform)
             .header(
               "Accept",
               "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

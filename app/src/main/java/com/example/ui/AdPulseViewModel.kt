@@ -118,7 +118,13 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
       val alreadySeeded10k = prefs.getBoolean("seeded_10k_phones_v1", false)
       repository.ensureDefaultPhones(seedTenThousand = !alreadySeeded10k)
       if (!alreadySeeded10k) {
-        prefs.edit().putBoolean("seeded_10k_phones_v1", true).apply()
+        prefs.edit()
+          .putBoolean("seeded_10k_phones_v1", true)
+          .putBoolean("seeded_desktop_mix_v2", true)
+          .apply()
+      } else if (!prefs.getBoolean("seeded_desktop_mix_v2", false)) {
+        repository.ensureDesktopMixSeeded()
+        prefs.edit().putBoolean("seeded_desktop_mix_v2", true).apply()
       }
     }
   }

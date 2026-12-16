@@ -2,6 +2,7 @@ package com.example.ui
 
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
+import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.detector.WebNavigationGuard
 import com.example.data.local.PhoneProfileEntity
@@ -150,8 +151,9 @@ class AutomationController(
     val stickyToMarkUsed = mutableListOf<Pair<Long, String>>()
 
     repeat(cleanConfig.concurrentCount) { slotIdx ->
-      val phone = pickRandomPhone(phones, usedPhoneIds)
-      usedPhoneIds.add(phone.id)
+      val picked = pickRandomPhone(phones, usedPhoneIds)
+      usedPhoneIds.add(picked.id)
+      val phone = PhonePresets.withUniqueSessionUserAgent(picked)
       val proxy =
         pickDistinctProxyForSlot(
           slotIndex = slotIdx,
@@ -466,7 +468,8 @@ class AutomationController(
           .mapNotNull { it.proxy?.id }
           .toSet()
 
-      val nextPhone = pickRandomPhone(allPhones, activeOtherPhoneIds)
+      val nextPicked = pickRandomPhone(allPhones, activeOtherPhoneIds)
+      val nextPhone = PhonePresets.withUniqueSessionUserAgent(nextPicked)
       val nextProxy =
         pickDistinctProxyForSlot(
           slotIndex = slotIndex,
@@ -546,9 +549,17 @@ class AutomationController(
       allPhones: List<PhoneProfileEntity>,
       excludeIds: Set<Long>,
       random: Random = Random,
+      preferDesktop: Boolean? = null,
     ): PhoneProfileEntity {
       val candidates = allPhones.filter { it.id !in excludeIds }
       val pool = candidates.ifEmpty { allPhones }
+      val desktopPool = pool.filter { PhonePresets.isDesktopProfile(it) }
+      val mobilePool = pool.filterNot { PhonePresets.isDesktopProfile(it) }
+      if (desktopPool.isNotEmpty() && mobilePool.isNotEmpty()) {
+        val chooseDesktop = preferDesktop ?: (random.nextInt(100) < 35)
+        val chosenPool = if (chooseDesktop) desktopPool else mobilePool
+        return chosenPool[random.nextInt(chosenPool.size)]
+      }
       return pool[random.nextInt(pool.size)]
     }
 

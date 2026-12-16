@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
@@ -110,7 +112,8 @@ fun PhonesScreen(
 
   val availableBrands =
     remember(uiState.phoneProfiles) {
-      listOf("All") + uiState.phoneProfiles.map { it.brand }.distinct().sorted()
+      listOf("All", "Mobile", "Desktop") +
+        uiState.phoneProfiles.map { it.brand }.distinct().sorted()
     }
 
   val filteredPhones =
@@ -121,7 +124,13 @@ fun PhonesScreen(
         uiState.phoneProfiles
       } else {
         uiState.phoneProfiles.filter { phone ->
-          val brandMatch = brandFilter == "All" || phone.brand.equals(brandFilter, ignoreCase = true)
+          val brandMatch =
+            when (brandFilter) {
+              "All" -> true
+              "Desktop" -> PhonePresets.isDesktopProfile(phone)
+              "Mobile" -> !PhonePresets.isDesktopProfile(phone)
+              else -> phone.brand.equals(brandFilter, ignoreCase = true)
+            }
           if (!brandMatch) return@filter false
           if (q.isEmpty()) return@filter true
           phone.label.contains(q, ignoreCase = true) ||
@@ -163,15 +172,15 @@ fun PhonesScreen(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "Unlimited Phone Profiles",
+                text = "Mobile & Desktop Profiles",
                 style = MaterialTheme.typography.headlineSmall,
               )
               Text(
                 text =
                   if (filteredPhones.size == uiState.phoneProfiles.size) {
-                    "${uiState.phoneProfiles.size} phones • Connected proxy is live on all phones"
+                    "${uiState.phoneProfiles.size} devices (Mobile & Desktop) • Fresh fingerprints per session"
                   } else {
-                    "Showing ${filteredPhones.size} of ${uiState.phoneProfiles.size} phones"
+                    "Showing ${filteredPhones.size} of ${uiState.phoneProfiles.size} devices"
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -197,7 +206,7 @@ fun PhonesScreen(
               ) {
                 listOf(10, 50, 100, 1000, 5000, 10000).forEach { count ->
                   DropdownMenuItem(
-                    text = { Text("Add $count mixed phones") },
+                    text = { Text("Add $count mixed Mobile & Desktop") },
                     onClick = {
                       showBatchMenu = false
                       onGenerateBatchPhones(count)
@@ -223,7 +232,7 @@ fun PhonesScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             singleLine = true,
-            placeholder = { Text("Search ${uiState.phoneProfiles.size} phones by brand, model, OS…") },
+            placeholder = { Text("Search ${uiState.phoneProfiles.size} devices (Android, iOS, Windows, Mac, Linux)…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().testTag("search_phones_input"),
@@ -504,7 +513,12 @@ private fun PhoneProfileCard(
             modifier = Modifier.size(38.dp),
           ) {
             Icon(
-              imageVector = Icons.Filled.PhoneAndroid,
+              imageVector =
+                if (PhonePresets.isDesktopProfile(profile)) {
+                  Icons.Filled.Computer
+                } else {
+                  Icons.Filled.PhoneAndroid
+                },
               contentDescription = null,
               modifier = Modifier.padding(8.dp),
             )
@@ -874,6 +888,7 @@ private fun AddPhoneSheetContent(
     activateImmediately: Boolean,
   ) -> Unit,
 ) {
+  var isDesktopMode by remember { mutableStateOf(false) }
   var label by remember { mutableStateOf("") }
   var brand by remember { mutableStateOf("Samsung") }
   var model by remember { mutableStateOf("SM-A556E") }
@@ -908,14 +923,42 @@ private fun AddPhoneSheetContent(
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Text(
-      text = "Add Custom Phone Profile",
+      text = "Add Custom Device Profile",
       style = MaterialTheme.typography.headlineSmall,
     )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FilterChip(
+        selected = !isDesktopMode,
+        onClick = {
+          isDesktopMode = false
+          brand = "Samsung"
+          model = "SM-A556E"
+          osVersion = "Android 14"
+          widthText = "412"
+          heightText = "915"
+        },
+        label = { Text("Mobile") },
+        leadingIcon = { Icon(Icons.Filled.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp)) },
+      )
+      FilterChip(
+        selected = isDesktopMode,
+        onClick = {
+          isDesktopMode = true
+          brand = "Windows"
+          model = "Desktop Chrome"
+          osVersion = "Windows 11"
+          widthText = "1920"
+          heightText = "1080"
+        },
+        label = { Text("Desktop") },
+        leadingIcon = { Icon(Icons.Filled.Computer, contentDescription = null, modifier = Modifier.size(16.dp)) },
+      )
+    }
     OutlinedTextField(
       value = label,
       onValueChange = { label = it },
-      label = { Text("Phone Display Name *") },
-      placeholder = { Text("e.g. Client Galaxy A55 - PK") },
+      label = { Text("Device Display Name *") },
+      placeholder = { Text(if (isDesktopMode) "e.g. Win11 Chrome - US" else "e.g. Client Galaxy A55 - PK") },
       singleLine = true,
       modifier = Modifier.fillMaxWidth().testTag("phone_label_input"),
     )

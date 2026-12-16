@@ -789,4 +789,95 @@ class AdsterraDetectorTest {
     assertEquals(0, emptyReport!!.viewabilityScore)
     assertTrue(emptyReport.recommendations.any { it.contains("No rendered ad containers") })
   }
+
+  @Test
+  fun phonePresets_generatesOverTenThousandMixedMobileAndDesktopUserAgents() {
+    val defaults = PhonePresets.defaultProfiles()
+    val batch = PhonePresets.generateBatchProfiles(count = 12_000 - defaults.size, startingNumber = defaults.size)
+    val allDevices = defaults + batch
+
+    assertEquals(12_000, allDevices.size)
+    val desktopCount = allDevices.count { PhonePresets.isDesktopProfile(it) }
+    val mobileCount = allDevices.count { !PhonePresets.isDesktopProfile(it) }
+    assertTrue("Expected >= 2500 desktop profiles, got $desktopCount", desktopCount >= 2_500)
+    assertTrue("Expected >= 7000 mobile profiles, got $mobileCount", mobileCount >= 7_000)
+
+    val uniqueUserAgents = allDevices.map { it.userAgent }.toSet()
+    assertTrue("Expected > 10,000 unique UAs, got ${uniqueUserAgents.size}", uniqueUserAgents.size >= 10_000)
+  }
+
+  @Test
+  fun deviceEnvironmentProfile_buildsDesktopAndFreshPerSessionUniqueFingerprints() {
+    val winDesktop =
+      PhoneProfileEntity(
+        id = 77L,
+        label = "Win11 Chrome Desktop",
+        brand = "Windows",
+        model = "Desktop Chrome",
+        osVersion = "Windows 11",
+        userAgent =
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.127 Safari/537.36",
+        viewportWidth = 1920,
+        viewportHeight = 1080,
+        locale = "en-US",
+      )
+    assertTrue(PhonePresets.isDesktopProfile(winDesktop))
+
+    val envA = DeviceEnvironmentProfile.buildForPhone(winDesktop, proxyCountry = "Germany", sessionSeed = 111_222L)
+    val envB = DeviceEnvironmentProfile.buildForPhone(winDesktop, proxyCountry = "Germany", sessionSeed = 333_444L)
+
+    assertTrue(envA.isDesktop)
+    assertEquals("Win32", envA.platform)
+    assertEquals(0, envA.maxTouchPoints)
+    assertEquals("Europe/Berlin", envA.timezoneId)
+    assertEquals(1040, envA.availHeight)
+
+    // Different session seeds produce distinct fingerprint signatures
+    assertTrue(
+      envA.canvasNoiseSeed != envB.canvasNoiseSeed ||
+        envA.audioNoiseSeed != envB.audioNoiseSeed ||
+        envA.mediaDeviceHash != envB.mediaDeviceHash
+    )
+
+    val js = DeviceEnvironmentProfile.buildEnvironmentInitJs(envA)
+    assertTrue(js.contains("pointer: fine"))
+    assertTrue(js.contains("userAgentData"))
+    assertTrue(js.contains("enumerateDevices"))
+    assertTrue(js.contains("getBoundingClientRect"))
+
+    val variedSessionA = PhonePresets.withUniqueSessionUserAgent(winDesktop, Random(10))
+    val variedSessionB = PhonePresets.withUniqueSessionUserAgent(winDesktop, Random(99))
+    assertFalse(variedSessionA.userAgent == variedSessionB.userAgent)
+    assertTrue(variedSessionA.userAgent.contains("Windows NT 10.0"))
+  }
+
+  @Test
+  fun automationController_mixesMobileAndDesktopProfiles() {
+    val mobile =
+      PhoneProfileEntity(
+        id = 1L,
+        label = "Pixel 9",
+        brand = "Google",
+        model = "Pixel 9",
+        osVersion = "Android 15",
+        userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36",
+        viewportWidth = 412,
+        viewportHeight = 915,
+      )
+    val desktop =
+      PhoneProfileEntity(
+        id = 2L,
+        label = "Windows 11 Chrome",
+        brand = "Windows",
+        model = "Desktop Chrome",
+        osVersion = "Windows 11",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36",
+        viewportWidth = 1920,
+        viewportHeight = 1080,
+      )
+    val pool = listOf(mobile, desktop)
+    val picked = (1..30).map { AutomationController.pickRandomPhone(pool, emptySet(), Random(it)) }
+    assertTrue(picked.any { PhonePresets.isDesktopProfile(it) })
+    assertTrue(picked.any { !PhonePresets.isDesktopProfile(it) })
+  }
 }
