@@ -248,6 +248,9 @@ fun AdPulseApp(viewModel: AdPulseViewModel = viewModel()) {
               onDeleteWebsite = viewModel::deleteWebsite,
               onSwitchPhoneTab = { navigateToTab(ROUTE_PHONES) },
               onSwitchProxyTab = { navigateToTab(ROUTE_PROXIES) },
+              onRandomizePhone = viewModel::randomizeActivePhone,
+              onRandomizeProxy = viewModel::randomizeActiveProxy,
+              onRefreshDeviceAndProxy = viewModel::randomizeHomeDeviceAndProxy,
             )
           }
 

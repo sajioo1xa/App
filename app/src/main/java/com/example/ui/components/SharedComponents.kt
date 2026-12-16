@@ -15,17 +15,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.detector.PhonePresets
 import com.example.data.local.PhoneProfileEntity
 import com.example.data.local.ProxyEntity
 import com.example.data.model.AdStatus
@@ -106,8 +110,10 @@ fun ActivePhoneStrip(
   effectiveProxy: ProxyEntity? = null,
   totalPhones: Int,
   onSwitchClick: () -> Unit,
+  onRandomizeClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  val isDesktop = activePhone != null && PhonePresets.isDesktopProfile(activePhone)
   Surface(
     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -130,8 +136,8 @@ fun ActivePhoneStrip(
         modifier = Modifier.size(34.dp),
       ) {
         Icon(
-          imageVector = Icons.Filled.PhoneAndroid,
-          contentDescription = "Active phone profile",
+          imageVector = if (isDesktop) Icons.Filled.Computer else Icons.Filled.PhoneAndroid,
+          contentDescription = if (isDesktop) "Active desktop profile" else "Active phone profile",
           modifier = Modifier.padding(7.dp),
         )
       }
@@ -179,18 +185,31 @@ fun ActivePhoneStrip(
           overflow = TextOverflow.Ellipsis,
         )
       }
-      Spacer(modifier = Modifier.width(8.dp))
+      Spacer(modifier = Modifier.width(4.dp))
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = "Switch",
-          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Icon(
-          imageVector = Icons.Filled.SwapHoriz,
-          contentDescription = "Switch active phone",
-          modifier = Modifier.size(18.dp),
-        )
+        if (onRandomizeClick != null) {
+          IconButton(
+            onClick = onRandomizeClick,
+            modifier = Modifier.testTag("refresh_random_phone_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Refresh,
+              contentDescription = "Pick random device",
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "Switch",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Icon(
+            imageVector = Icons.Filled.SwapHoriz,
+            contentDescription = "Switch active phone",
+            modifier = Modifier.size(18.dp),
+          )
+        }
       }
     }
   }
@@ -202,6 +221,7 @@ fun ActiveProxyStrip(
   totalProxies: Int,
   autoRotatePool: Boolean,
   onSwitchClick: () -> Unit,
+  onRandomizeClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val isDirect = activeProxy == null
@@ -280,18 +300,31 @@ fun ActiveProxyStrip(
           overflow = TextOverflow.Ellipsis,
         )
       }
-      Spacer(modifier = Modifier.width(8.dp))
+      Spacer(modifier = Modifier.width(4.dp))
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = if (isDirect) "Setup" else "Change",
-          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Icon(
-          imageVector = Icons.Filled.SwapHoriz,
-          contentDescription = "Configure proxy",
-          modifier = Modifier.size(18.dp),
-        )
+        if (onRandomizeClick != null) {
+          IconButton(
+            onClick = onRandomizeClick,
+            modifier = Modifier.testTag("refresh_random_proxy_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Refresh,
+              contentDescription = "Pick random proxy",
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = if (isDirect) "Setup" else "Change",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Icon(
+            imageVector = Icons.Filled.SwapHoriz,
+            contentDescription = "Configure proxy",
+            modifier = Modifier.size(18.dp),
+          )
+        }
       }
     }
   }

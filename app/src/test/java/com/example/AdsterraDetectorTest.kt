@@ -11,6 +11,7 @@ import com.example.data.model.AdStatus
 import com.example.data.model.AutomationDeviceMode
 import com.example.data.model.ProxyMode
 import com.example.data.model.ProxyProtocol
+import com.example.ui.AdPulseViewModel
 import com.example.ui.AutomationController
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
@@ -952,5 +953,94 @@ class AdsterraDetectorTest {
       }
     assertTrue(mixedPicks.any { PhonePresets.isDesktopProfile(it) })
     assertTrue(mixedPicks.any { !PhonePresets.isDesktopProfile(it) })
+  }
+
+  @Test
+  fun homeRefresh_picksDifferentRandomDeviceAndEligibleRandomProxy() {
+    val devices =
+      listOf(
+        PhoneProfileEntity(
+          id = 1L,
+          label = "Pixel 9",
+          brand = "Google",
+          model = "Pixel 9",
+          osVersion = "Android 15",
+          userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile Safari/537.36",
+          viewportWidth = 412,
+          viewportHeight = 915,
+        ),
+        PhoneProfileEntity(
+          id = 2L,
+          label = "Galaxy S24",
+          brand = "Samsung",
+          model = "S24",
+          osVersion = "Android 14",
+          userAgent = "Mozilla/5.0 (Linux; Android 14; SM-S921B) Mobile Safari/537.36",
+          viewportWidth = 412,
+          viewportHeight = 915,
+        ),
+        PhoneProfileEntity(
+          id = 3L,
+          label = "Win11 Chrome",
+          brand = "Windows",
+          model = "Desktop Chrome",
+          osVersion = "Windows 11",
+          userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0 Safari/537.36",
+          viewportWidth = 1920,
+          viewportHeight = 1080,
+        ),
+      )
+
+    repeat(10) { idx ->
+      val picked = AdPulseViewModel.pickRandomDeviceProfile(devices, currentActiveId = 1L, random = Random(idx))
+      assertNotNull(picked)
+      assertTrue(picked!!.id != 1L)
+    }
+
+    val usedSticky =
+      ProxyEntity(
+        id = 10L,
+        label = "Used Sticky",
+        host = "10.0.0.1",
+        port = 8000,
+        mode = ProxyMode.STICKY.name,
+        isUsed = true,
+      )
+    val rotating1 =
+      ProxyEntity(
+        id = 11L,
+        label = "Rot 1",
+        host = "10.0.0.2",
+        port = 8001,
+        mode = ProxyMode.ROTATING.name,
+      )
+    val rotating2 =
+      ProxyEntity(
+        id = 12L,
+        label = "Rot 2",
+        host = "10.0.0.3",
+        port = 8002,
+        mode = ProxyMode.ROTATING.name,
+      )
+    val freshSticky =
+      ProxyEntity(
+        id = 13L,
+        label = "Fresh Sticky",
+        host = "10.0.0.4",
+        port = 8003,
+        mode = ProxyMode.STICKY.name,
+        isUsed = false,
+      )
+
+    val proxies = listOf(usedSticky, rotating1, rotating2, freshSticky)
+    val pickedProxies =
+      (1..20).mapNotNull {
+        AdPulseViewModel.pickRandomEligibleProxy(proxies, currentActiveId = 11L, random = Random(it))
+      }
+    assertEquals(20, pickedProxies.size)
+    assertTrue(pickedProxies.none { it.id == 10L }) // never picks already-used sticky
+    assertTrue(pickedProxies.none { it.id == 11L }) // switches away from current active proxy
+    assertTrue(pickedProxies.any { it.id == 12L })
+    assertTrue(pickedProxies.any { it.id == 13L })
   }
 }

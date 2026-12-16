@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.detector.AdScanResult
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.ParsedProxy
+import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.PhoneProfileEntity
@@ -20,6 +21,7 @@ import com.example.data.model.AutomationScrollCommand
 import com.example.data.model.AutomationState
 import com.example.data.model.ProxyMode
 import com.example.data.repository.InspectorRepository
+import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -288,6 +290,21 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  fun randomizeActivePhone() {
+    viewModelScope.launch {
+      val state = uiState.value
+      val picked = pickRandomDeviceProfile(state.phoneProfiles, state.activePhone?.id)
+      if (picked == null) {
+        toastMessage.value = "Devices are still loading — try again in a moment"
+        return@launch
+      }
+      repository.setActivePhone(picked.id)
+      val effective = ProxyManager.resolveEffectiveProxy(picked, state.activeProxy, state.proxies)
+      ProxyManager.applyWebViewProxy(effective) {}
+      toastMessage.value = "Device: ${picked.label}"
+    }
+  }
+
   fun assignProxyToPhone(phoneId: Long, proxyId: Long?) {
     viewModelScope.launch {
       val state = uiState.value
@@ -427,6 +444,62 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
       } else {
         toastMessage.value = "Add a Rotating proxy first"
       }
+    }
+  }
+
+  fun randomizeActiveProxy() {
+    viewModelScope.launch {
+      val state = uiState.value
+      val picked = pickRandomEligibleProxy(state.proxies, state.activeProxy?.id)
+      if (picked == null) {
+        toastMessage.value =
+          if (state.proxies.isEmpty()) "No proxies saved — using Direct connection"
+          else "All Sticky proxies are Used — add new proxies"
+        return@launch
+      }
+      val activated = repository.setActiveProxy(picked.id) ?: picked
+      if (activated.mode == ProxyMode.STICKY.name) {
+        val phoneLabel = state.activePhone?.label ?: "Active Device"
+        repository.markProxyAsUsed(activated.id, phoneLabel)
+      }
+      ProxyManager.applyWebViewProxy(activated) {}
+      testProxyInternal(activated, showToast = false)
+      toastMessage.value = "Proxy: ${activated.label}"
+    }
+  }
+
+  fun randomizeHomeDeviceAndProxy() {
+    viewModelScope.launch {
+      val state = uiState.value
+      val pickedPhone = pickRandomDeviceProfile(state.phoneProfiles, state.activePhone?.id)
+      if (pickedPhone != null) {
+        repository.setActivePhone(pickedPhone.id)
+      }
+      val pickedProxy = pickRandomEligibleProxy(state.proxies, state.activeProxy?.id)
+      val activatedProxy =
+        if (pickedProxy != null) {
+          val activated = repository.setActiveProxy(pickedProxy.id) ?: pickedProxy
+          if (activated.mode == ProxyMode.STICKY.name) {
+            val phoneLabel = pickedPhone?.label ?: state.activePhone?.label ?: "Active Device"
+            repository.markProxyAsUsed(activated.id, phoneLabel)
+          }
+          activated
+        } else {
+          state.activeProxy
+        }
+      val effective =
+        ProxyManager.resolveEffectiveProxy(
+          pickedPhone ?: state.activePhone,
+          activatedProxy,
+          state.proxies,
+        )
+      ProxyManager.applyWebViewProxy(effective) {}
+      if (pickedProxy != null) {
+        testProxyInternal(activatedProxy ?: pickedProxy, showToast = false)
+      }
+      val deviceText = pickedPhone?.label ?: state.activePhone?.label ?: "Random Device"
+      val proxyText = pickedProxy?.label ?: "Direct"
+      toastMessage.value = "Refreshed: $deviceText • $proxyText"
     }
   }
 
@@ -596,5 +669,49 @@ class AdPulseViewModel(application: Application) : AndroidViewModel(application)
   override fun onCleared() {
     automationController.stop()
     super.onCleared()
+  }
+
+  companion object {
+    fun pickRandomDeviceProfile(
+      phones: List<PhoneProfileEntity>,
+      currentActiveId: Long?,
+      random: Random = Random,
+    ): PhoneProfileEntity? {
+      if (phones.isEmpty()) return null
+      val distinct =
+        if (currentActiveId != null && phones.size > 1) {
+          phones.filter { it.id != currentActiveId }
+        } else {
+          phones
+        }
+      val pool = distinct.ifEmpty { phones }
+      val desktopPool = pool.filter { PhonePresets.isDesktopProfile(it) }
+      val mobilePool = pool.filterNot { PhonePresets.isDesktopProfile(it) }
+      if (desktopPool.isNotEmpty() && mobilePool.isNotEmpty()) {
+        val chosenPool = if (random.nextInt(100) < 35) desktopPool else mobilePool
+        return chosenPool[random.nextInt(chosenPool.size)]
+      }
+      return pool[random.nextInt(pool.size)]
+    }
+
+    fun pickRandomEligibleProxy(
+      proxies: List<ProxyEntity>,
+      currentActiveId: Long?,
+      random: Random = Random,
+    ): ProxyEntity? {
+      val eligible =
+        proxies.filter { proxy ->
+          !(proxy.mode == ProxyMode.STICKY.name && proxy.isUsed)
+        }
+      if (eligible.isEmpty()) return null
+      val distinct =
+        if (currentActiveId != null && eligible.size > 1) {
+          eligible.filter { it.id != currentActiveId }
+        } else {
+          eligible
+        }
+      val pool = distinct.ifEmpty { eligible }
+      return pool[random.nextInt(pool.size)]
+    }
   }
 }

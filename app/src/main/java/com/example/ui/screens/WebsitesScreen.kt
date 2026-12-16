@@ -52,12 +52,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +88,8 @@ import com.example.ui.components.AdStatusBadge
 import com.example.ui.components.SafetyGuideDialog
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.statusColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,11 +104,16 @@ fun WebsitesScreen(
   onDeleteWebsite: (Long) -> Unit,
   onSwitchPhoneTab: () -> Unit,
   onSwitchProxyTab: () -> Unit,
+  onRandomizePhone: () -> Unit = {},
+  onRandomizeProxy: () -> Unit = {},
+  onRefreshDeviceAndProxy: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showAddSheet by remember { mutableStateOf(false) }
   var showSafetyDialog by remember { mutableStateOf(false) }
   var quickUrl by remember { mutableStateOf("") }
+  var isPullRefreshing by remember { mutableStateOf(false) }
+  val coroutineScope = rememberCoroutineScope()
 
   Scaffold(
     modifier = modifier.fillMaxSize(),
@@ -119,7 +128,16 @@ fun WebsitesScreen(
       }
     },
   ) { innerPadding ->
-    Box(
+    PullToRefreshBox(
+      isRefreshing = isPullRefreshing,
+      onRefresh = {
+        isPullRefreshing = true
+        onRefreshDeviceAndProxy()
+        coroutineScope.launch {
+          delay(450L)
+          isPullRefreshing = false
+        }
+      },
       modifier = Modifier.fillMaxSize().padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
     ) {
@@ -142,6 +160,7 @@ fun WebsitesScreen(
             effectiveProxy = uiState.effectiveActiveProxy,
             totalPhones = uiState.phoneProfiles.size,
             onSwitchClick = onSwitchPhoneTab,
+            onRandomizeClick = onRandomizePhone,
           )
         }
 
@@ -151,6 +170,7 @@ fun WebsitesScreen(
             totalProxies = uiState.proxies.size,
             autoRotatePool = uiState.autoRotatePool,
             onSwitchClick = onSwitchProxyTab,
+            onRandomizeClick = onRandomizeProxy,
           )
         }
 
