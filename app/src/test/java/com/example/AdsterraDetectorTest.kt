@@ -744,4 +744,49 @@ class AdsterraDetectorTest {
     assertEquals(0.48f, parsed.nx, 0.001f)
     assertEquals(0.52f, parsed.ny, 0.001f)
   }
+
+  @Test
+  fun placementAudit_parsesSlotsAndComputesFoldViewabilityScore() {
+    val auditJs = AdsterraDetector.buildPlacementAuditJs("zone'987\"abc")
+    assertTrue(auditJs.contains("zone987abc"))
+    assertTrue(auditJs.contains("getBoundingClientRect"))
+
+    val rawEvaluateJsOutput =
+      "\"{\\\"viewportWidth\\\":412,\\\"viewportHeight\\\":915,\\\"scrollY\\\":0,\\\"documentHeight\\\":2800,\\\"slots\\\":[{\\\"index\\\":1,\\\"format\\\":\\\"Medium Rectangle 300x250\\\",\\\"width\\\":300,\\\"height\\\":250,\\\"documentTopPx\\\":180,\\\"aboveTheFold\\\":true,\\\"inViewportPercent\\\":100,\\\"label\\\":\\\"highperformanceformat.com\\\"},{\\\"index\\\":2,\\\"format\\\":\\\"Native Banner 380x160\\\",\\\"width\\\":380,\\\"height\\\":160,\\\"documentTopPx\\\":1420,\\\"aboveTheFold\\\":false,\\\"inViewportPercent\\\":0,\\\"label\\\":\\\"container-abc123\\\"}]}\""
+
+    val report =
+      AdsterraDetector.parsePlacementAuditResult(rawEvaluateJsOutput, loadTimeMs = 1850L)
+    assertNotNull(report)
+    assertEquals(412, report!!.viewportWidth)
+    assertEquals(915, report.viewportHeight)
+    assertEquals(2800, report.documentHeight)
+    assertEquals(1, report.aboveFoldCount)
+    assertEquals(1, report.belowFoldCount)
+    assertEquals(2, report.totalVisibleAds)
+    assertEquals(100, report.viewabilityScore)
+    assertEquals("Medium Rectangle 300x250", report.slots[0].format)
+    assertTrue(report.slots[0].aboveTheFold)
+    assertFalse(report.slots[1].aboveTheFold)
+    assertEquals(1420, report.slots[1].documentTopPx)
+  }
+
+  @Test
+  fun placementAudit_warnsWhenAllAdsAreBelowFoldOrMissing() {
+    val belowOnlyRaw =
+      """{"viewportWidth":390,"viewportHeight":844,"scrollY":0,"documentHeight":2600,"slots":[{"index":1,"format":"Mobile Banner 320x50","width":320,"height":50,"documentTopPx":1500,"aboveTheFold":false,"inViewportPercent":0,"label":"ad.example"}]}"""
+    val belowReport = AdsterraDetector.parsePlacementAuditResult(belowOnlyRaw, loadTimeMs = 5200L)
+    assertNotNull(belowReport)
+    assertEquals(0, belowReport!!.aboveFoldCount)
+    assertEquals(1, belowReport.belowFoldCount)
+    assertTrue(belowReport.viewabilityScore < 50)
+    assertTrue(belowReport.recommendations.any { it.contains("below the initial") })
+    assertTrue(belowReport.recommendations.any { it.contains("Slow page load") })
+
+    val emptyRaw =
+      """{"viewportWidth":390,"viewportHeight":844,"scrollY":0,"documentHeight":1200,"slots":[]}"""
+    val emptyReport = AdsterraDetector.parsePlacementAuditResult(emptyRaw, loadTimeMs = 2000L)
+    assertNotNull(emptyReport)
+    assertEquals(0, emptyReport!!.viewabilityScore)
+    assertTrue(emptyReport.recommendations.any { it.contains("No rendered ad containers") })
+  }
 }

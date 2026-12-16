@@ -68,6 +68,8 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -103,7 +105,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.detector.AdPlacementAuditReport
 import com.example.data.detector.AdsterraDetector
+import com.example.data.detector.AuditedAdSlot
 import com.example.data.detector.DeviceEnvironmentProfile
 import com.example.data.detector.LiveDomReport
 import com.example.data.detector.ProxyManager
@@ -171,6 +175,7 @@ fun InspectorScreen(
   val interceptedNetworkUrls = remember { mutableStateListOf<String>() }
   val consoleLogs = remember { mutableStateListOf<String>() }
   var domReport by remember { mutableStateOf<LiveDomReport?>(null) }
+  var placementAudit by remember { mutableStateOf<AdPlacementAuditReport?>(null) }
   var hasLoggedCurrentLoad by remember { mutableStateOf(false) }
 
   var showDiagnosticsSheet by remember { mutableStateOf(false) }
@@ -278,7 +283,15 @@ fun InspectorScreen(
     val wv = webViewRef ?: return
     if (isDestroyed || rendererCrashed) return
     val js = AdsterraDetector.buildDomInspectionJs(expectedZoneKey)
+    val auditJs = AdsterraDetector.buildPlacementAuditJs(expectedZoneKey)
     try {
+      wv.evaluateJavascript(auditJs) { auditRaw ->
+        val parsedAudit =
+          AdsterraDetector.parsePlacementAuditResult(auditRaw, lastLoadTimeMs)
+        if (parsedAudit != null) {
+          placementAudit = parsedAudit
+        }
+      }
       wv.evaluateJavascript(js) { raw ->
         val parsed = AdsterraDetector.parseDomInspectionResult(raw)
         if (parsed != null) {
@@ -320,6 +333,30 @@ fun InspectorScreen(
     }
   }
 
+  fun scrollToAdSlot(slot: AuditedAdSlot) {
+    val wv = webViewRef ?: return
+    if (isDestroyed || rendererCrashed) return
+    val targetTop = (slot.documentTopPx - 80).coerceAtLeast(0)
+    showDiagnosticsSheet = false
+    runCatching {
+      wv.evaluateJavascript(
+        "window.scrollTo({ top: $targetTop, behavior: 'smooth' });",
+        null,
+      )
+      mainHandler.postDelayed({ triggerDomCheck(recordLogAfter = false) }, 650L)
+    }
+  }
+
+  fun scrollPageToTop() {
+    val wv = webViewRef ?: return
+    if (isDestroyed || rendererCrashed) return
+    showDiagnosticsSheet = false
+    runCatching {
+      wv.evaluateJavascript("window.scrollTo({ top: 0, behavior: 'smooth' });", null)
+      mainHandler.postDelayed({ triggerDomCheck(recordLogAfter = false) }, 650L)
+    }
+  }
+
   fun prepareAndLoadUrl(
     wv: WebView?,
     urlToLoad: String,
@@ -331,6 +368,7 @@ fun InspectorScreen(
     interceptedNetworkUrls.clear()
     consoleLogs.clear()
     domReport = null
+    placementAudit = null
     pageError = null
     rendererCrashed = false
     hasLoggedCurrentLoad = false
@@ -539,6 +577,8 @@ fun InspectorScreen(
           networkHits = interceptedNetworkUrls.size,
           visibleIframes = domReport?.visibleAdIframes ?: 0,
           keysFound = domReport?.atOptionKeys?.size ?: 0,
+          viewabilityScore = placementAudit?.viewabilityScore,
+          aboveFoldCount = placementAudit?.aboveFoldCount ?: 0,
           phone = activePhone,
           onRunCheck = { triggerDomCheck(recordLogAfter = true) },
           onOpenReport = { showDiagnosticsSheet = true },
@@ -1214,6 +1254,196 @@ fun InspectorScreen(
           AdStatusBadge(status = liveStatus)
         }
 
+        val audit = placementAudit
+        if (audit != null) {
+          Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth().testTag("inspector_placement_audit_card"),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Filled.Visibility,
+                    contentDescription = "Ad placement viewability audit",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = "Ad Placement & Viewability Audit",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                Surface(
+                  color =
+                    when {
+                      audit.viewabilityScore >= 75 -> MaterialTheme.colorScheme.primaryContainer
+                      audit.viewabilityScore >= 45 -> MaterialTheme.colorScheme.tertiaryContainer
+                      else -> MaterialTheme.colorScheme.errorContainer
+                    },
+                  contentColor =
+                    when {
+                      audit.viewabilityScore >= 75 -> MaterialTheme.colorScheme.onPrimaryContainer
+                      audit.viewabilityScore >= 45 -> MaterialTheme.colorScheme.onTertiaryContainer
+                      else -> MaterialTheme.colorScheme.onErrorContainer
+                    },
+                  shape = RoundedCornerShape(8.dp),
+                ) {
+                  Text(
+                    text = "Score ${audit.viewabilityScore}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  )
+                }
+              }
+
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                AuditMetricTile(
+                  label = "Above Fold",
+                  value = "${audit.aboveFoldCount}",
+                  modifier = Modifier.weight(1f),
+                )
+                AuditMetricTile(
+                  label = "Below Fold",
+                  value = "${audit.belowFoldCount}",
+                  modifier = Modifier.weight(1f),
+                )
+                AuditMetricTile(
+                  label = "Load Speed",
+                  value = if (audit.loadTimeMs > 0L) "${audit.loadTimeMs}ms" else "--",
+                  modifier = Modifier.weight(1f),
+                )
+              }
+
+              Text(
+                text =
+                  "Viewport: ${audit.viewportWidth}x${audit.viewportHeight}px • Page height: ${audit.documentHeight}px • Scroll Y: ${audit.scrollY}px",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+
+              if (audit.recommendations.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = "Layout QA Recommendations",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  audit.recommendations.forEach { tip ->
+                    Text(
+                      text = "• $tip",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+              }
+
+              if (audit.slots.isNotEmpty()) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = "Detected Ad Placements (${audit.slots.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  if (audit.scrollY > 40) {
+                    OutlinedButton(
+                      onClick = { scrollPageToTop() },
+                      modifier = Modifier.testTag("audit_scroll_top_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.VerticalAlignTop,
+                        contentDescription = "Scroll back to top",
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Spacer(modifier = Modifier.width(4.dp))
+                      Text("Scroll Top", style = MaterialTheme.typography.labelMedium)
+                    }
+                  }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  audit.slots.forEach { slot ->
+                    Surface(
+                      color = MaterialTheme.colorScheme.surface,
+                      shape = RoundedCornerShape(12.dp),
+                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                        Column(
+                          modifier = Modifier.weight(1f),
+                          verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                          Text(
+                            text = "#${slot.index} ${slot.format}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                          Text(
+                            text =
+                              "${if (slot.aboveTheFold) "Above Fold" else "Below Fold (${slot.documentTopPx}px)"} • ${slot.inViewportPercent}% in view",
+                            style = MaterialTheme.typography.labelSmall,
+                            color =
+                              if (slot.aboveTheFold) {
+                                MaterialTheme.colorScheme.primary
+                              } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                              },
+                          )
+                          if (slot.label.isNotBlank()) {
+                            Text(
+                              text = slot.label,
+                              style = MaterialTheme.typography.labelSmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                          }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                          onClick = { scrollToAdSlot(slot) },
+                          modifier = Modifier.testTag("scroll_to_ad_${slot.index}"),
+                        ) {
+                          Text("Scroll to Ad", style = MaterialTheme.typography.labelMedium)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
         Surface(
           color = MaterialTheme.colorScheme.surfaceVariant,
           shape = RoundedCornerShape(14.dp),
@@ -1466,12 +1696,43 @@ fun InspectorScreen(
 }
 
 @Composable
+private fun AuditMetricTile(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+    shape = RoundedCornerShape(10.dp),
+    modifier = modifier,
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Text(
+        text = value,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
 private fun LiveVerdictBar(
   status: AdStatus,
   isLoading: Boolean,
   networkHits: Int,
   visibleIframes: Int,
   keysFound: Int,
+  viewabilityScore: Int?,
+  aboveFoldCount: Int,
   phone: PhoneProfileEntity?,
   onRunCheck: () -> Unit,
   onOpenReport: () -> Unit,
@@ -1505,9 +1766,17 @@ private fun LiveVerdictBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          if (phone != null) {
+          val subLine =
+            buildString {
+              if (viewabilityScore != null) {
+                append("Viewability $viewabilityScore% • $aboveFoldCount above fold")
+                if (phone != null) append(" • ")
+              }
+              if (phone != null) append(phone.label)
+            }
+          if (subLine.isNotBlank()) {
             Text(
-              text = "Testing as ${phone.label}",
+              text = subLine,
               style = MaterialTheme.typography.labelSmall,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
@@ -1543,7 +1812,7 @@ private fun LiveVerdictBar(
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-              "Report",
+              if (viewabilityScore != null) "Audit" else "Report",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
             )

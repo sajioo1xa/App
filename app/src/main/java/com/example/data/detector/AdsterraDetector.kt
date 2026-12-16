@@ -34,6 +34,31 @@ data class LiveDomReport(
   val pageTitle: String = "",
 )
 
+data class AuditedAdSlot(
+  val index: Int,
+  val format: String,
+  val width: Int,
+  val height: Int,
+  val documentTopPx: Int,
+  val aboveTheFold: Boolean,
+  val inViewportPercent: Int,
+  val label: String = "",
+)
+
+data class AdPlacementAuditReport(
+  val viewportWidth: Int,
+  val viewportHeight: Int,
+  val scrollY: Int,
+  val documentHeight: Int,
+  val loadTimeMs: Long,
+  val aboveFoldCount: Int,
+  val belowFoldCount: Int,
+  val totalVisibleAds: Int,
+  val viewabilityScore: Int,
+  val slots: List<AuditedAdSlot>,
+  val recommendations: List<String>,
+)
+
 object AdsterraDetector {
 
   private val client: OkHttpClient =
@@ -423,6 +448,323 @@ object AdsterraDetector {
       )
     } catch (_: Exception) {
       null
+    }
+  }
+
+  fun buildPlacementAuditJs(expectedZoneKey: String = ""): String {
+    val safeZone = expectedZoneKey.trim().replace("'", "").replace("\"", "")
+    return """
+      (function() {
+        try {
+          var vw = Math.round(window.innerWidth || document.documentElement.clientWidth || 0);
+          var vh = Math.round(window.innerHeight || document.documentElement.clientHeight || 0);
+          var scrollY = Math.round(window.scrollY || window.pageYOffset || 0);
+          var docEl = document.documentElement;
+          var docH = Math.round(Math.max(docEl ? docEl.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, vh));
+          var ignoreHosts = ['youtube.com', 'youtu.be', 'vimeo.com', 'google.com/recaptcha', 'maps.google'];
+          var expectedZone = '$safeZone'.toLowerCase();
+          var slots = [];
+          var seenElements = [];
+
+          function isElementVisible(el) {
+            if (!el) return false;
+            var style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0) {
+              return false;
+            }
+            var rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }
+
+          function classifyFrameFormat(w, h, hint) {
+            if (w >= 285 && w <= 315 && h >= 235 && h <= 265) return 'Medium Rectangle 300x250';
+            if (w >= 300 && w <= 340 && h >= 40 && h <= 110) return 'Mobile Banner ' + w + 'x' + h;
+            if (w >= 700 && h >= 75 && h <= 110) return 'Leaderboard 728x90';
+            if (w >= 145 && w <= 180 && h >= 280) return 'Skyscraper ' + w + 'x' + h;
+            if (w >= 450 && w <= 490 && h >= 45 && h <= 75) return 'Banner 468x60';
+            if (hint && hint.indexOf('social') !== -1) return 'Social Bar Widget';
+            return 'Display Banner ' + w + 'x' + h;
+          }
+
+          function pushSlot(el, format, label) {
+            if (!el || seenElements.indexOf(el) !== -1) return;
+            var rect = el.getBoundingClientRect();
+            var w = Math.round(rect.width);
+            var h = Math.round(rect.height);
+            if (w < 80 || h < 30) return;
+            seenElements.push(el);
+            var style = window.getComputedStyle(el);
+            var isFixed = style.position === 'fixed';
+            var docTop = isFixed ? Math.round(rect.top) : Math.round(rect.top + scrollY);
+            var aboveFold = isFixed ? (rect.bottom > 0 && rect.top < vh) : (docTop >= -12 && docTop < vh);
+            var visTop = Math.max(0, rect.top);
+            var visBottom = Math.min(vh, rect.bottom);
+            var visH = Math.max(0, visBottom - visTop);
+            var inViewPct = h > 0 ? Math.min(100, Math.max(0, Math.round((visH / h) * 100))) : 0;
+            var cleanLabel = String(label || '').replace(/[\r\n|]+/g, ' ').slice(0, 60);
+            slots.push({
+              index: slots.length + 1,
+              format: format,
+              width: w,
+              height: h,
+              documentTopPx: Math.max(0, docTop),
+              aboveTheFold: aboveFold,
+              inViewportPercent: inViewPct,
+              label: cleanLabel
+            });
+          }
+
+          var containers = Array.from(document.querySelectorAll('[id^="container-"]'));
+          containers.forEach(function(c) {
+            if (c.children.length > 0 && isElementVisible(c)) {
+              var rect = c.getBoundingClientRect();
+              pushSlot(c, 'Native Banner ' + Math.round(rect.width) + 'x' + Math.round(rect.height), c.id || 'native-container');
+            }
+          });
+
+          var iframes = Array.from(document.querySelectorAll('iframe'));
+          iframes.forEach(function(f) {
+            if (!isElementVisible(f)) return;
+            var fsrc = (f.src || '').toLowerCase();
+            if (ignoreHosts.some(function(h) { return fsrc.indexOf(h) !== -1; })) return;
+            var insideNative = containers.some(function(c) { return c.contains(f); });
+            if (insideNative) return;
+            var rect = f.getBoundingClientRect();
+            var w = Math.round(rect.width);
+            var h = Math.round(rect.height);
+            if (w >= 100 && h >= 40) {
+              var host = '';
+              try { host = f.src ? new URL(f.src).hostname : ''; } catch (e) {}
+              if (!host && expectedZone && fsrc.indexOf(expectedZone) !== -1) host = expectedZone;
+              pushSlot(f, classifyFrameFormat(w, h, fsrc), host || 'iframe');
+            }
+          });
+
+          var fixedNodes = Array.from(document.querySelectorAll('div, aside, section')).slice(0, 250);
+          fixedNodes.forEach(function(node) {
+            if (seenElements.indexOf(node) !== -1) return;
+            var style = window.getComputedStyle(node);
+            if (style.position !== 'fixed') return;
+            var z = parseInt(style.zIndex || '0', 10);
+            if (isNaN(z) || z < 100) return;
+            if (!isElementVisible(node)) return;
+            var rect = node.getBoundingClientRect();
+            if (rect.width >= 160 && rect.height >= 40 && rect.height <= 320 && rect.width <= vw) {
+              var hasAdDescendant = node.querySelector('iframe, [id^="container-"], a[target="_blank"], img') !== null;
+              var clsId = ((node.id || '') + ' ' + (typeof node.className === 'string' ? node.className : '')).toLowerCase();
+              var looksAd = clsId.indexOf('ad') !== -1 || clsId.indexOf('social') !== -1 || clsId.indexOf('banner') !== -1;
+              if (hasAdDescendant || looksAd) {
+                pushSlot(node, 'Social Bar / Floating ' + Math.round(rect.width) + 'x' + Math.round(rect.height), node.id || 'floating-widget');
+              }
+            }
+          });
+
+          return JSON.stringify({
+            viewportWidth: vw,
+            viewportHeight: vh,
+            scrollY: scrollY,
+            documentHeight: docH,
+            slots: slots.slice(0, 20)
+          });
+        } catch (err) {
+          return JSON.stringify({ error: String(err) });
+        }
+      })();
+    """.trimIndent()
+  }
+
+  fun parsePlacementAuditResult(
+    rawResult: String?,
+    loadTimeMs: Long = 0L,
+  ): AdPlacementAuditReport? {
+    if (rawResult.isNullOrBlank() || rawResult == "null") return null
+    val unwrapped = unwrapEvaluateJavascriptJson(rawResult)
+    if (unwrapped.contains("\"error\"")) return null
+    val viewportWidth = extractJsonInt(unwrapped, "viewportWidth") ?: return null
+    val viewportHeight = extractJsonInt(unwrapped, "viewportHeight") ?: return null
+    val scrollY = extractJsonInt(unwrapped, "scrollY") ?: 0
+    val documentHeight = extractJsonInt(unwrapped, "documentHeight") ?: viewportHeight
+    val slots = extractSlotsList(unwrapped)
+    val aboveFoldCount = slots.count { it.aboveTheFold }
+    val belowFoldCount = slots.count { !it.aboveTheFold }
+    val (score, recommendations) =
+      computeViewabilityScoreAndRecommendations(
+        viewportHeight = viewportHeight,
+        loadTimeMs = loadTimeMs,
+        slots = slots,
+      )
+    return AdPlacementAuditReport(
+      viewportWidth = viewportWidth,
+      viewportHeight = viewportHeight,
+      scrollY = scrollY,
+      documentHeight = documentHeight,
+      loadTimeMs = loadTimeMs,
+      aboveFoldCount = aboveFoldCount,
+      belowFoldCount = belowFoldCount,
+      totalVisibleAds = slots.size,
+      viewabilityScore = score,
+      slots = slots,
+      recommendations = recommendations,
+    )
+  }
+
+  fun computeViewabilityScoreAndRecommendations(
+    viewportHeight: Int,
+    loadTimeMs: Long,
+    slots: List<AuditedAdSlot>,
+  ): Pair<Int, List<String>> {
+    val aboveFoldCount = slots.count { it.aboveTheFold }
+    val belowFoldCount = slots.count { !it.aboveTheFold }
+    val recommendations = mutableListOf<String>()
+
+    if (slots.isEmpty()) {
+      recommendations +=
+        "No rendered ad containers found yet — wait for ad scripts to fill or tap Re-Check DOM."
+      if (loadTimeMs > 4500L) {
+        recommendations +=
+          "Page load took ${loadTimeMs}ms — faster initial page speed gives ad scripts more time to render."
+      }
+      return 0 to recommendations
+    }
+
+    var score = 25
+    if (aboveFoldCount >= 1) {
+      score += 30
+    } else {
+      recommendations +=
+        "All $belowFoldCount rendered ad slot(s) sit below the initial ${viewportHeight}px fold — placing a top banner higher helps real visitors see it."
+    }
+
+    val hasStrongMobileFormat =
+      slots.any {
+        it.format.contains("300x250") ||
+          it.format.contains("Native", ignoreCase = true) ||
+          it.format.contains("Social Bar", ignoreCase = true)
+      }
+    if (hasStrongMobileFormat) {
+      score += 20
+    } else {
+      recommendations +=
+        "Consider testing a 300x250 Medium Rectangle or Native Banner inside main article content for clear mobile visibility."
+    }
+
+    val maxViewportPct = slots.maxOfOrNull { it.inViewportPercent } ?: 0
+    if (maxViewportPct >= 50) {
+      score += 15
+    } else if (belowFoldCount > 0) {
+      recommendations +=
+        "Tap \"Scroll to Ad\" below to visually verify how your lower placements fit on this phone screen."
+    }
+
+    when {
+      loadTimeMs in 1L..2800L -> score += 10
+      loadTimeMs in 2801L..4500L -> score += 5
+      loadTimeMs > 4500L -> {
+        recommendations +=
+          "Slow page load (${loadTimeMs}ms) — optimizing heavy scripts/images improves real visitor viewability."
+      }
+    }
+
+    if (aboveFoldCount > 3) {
+      score = (score - 12).coerceAtLeast(10)
+      recommendations +=
+        "$aboveFoldCount ads are stacked above the fold — keeping spacing cleaner improves readability and engagement."
+    }
+
+    if (recommendations.isEmpty()) {
+      recommendations +=
+        "Good layout balance: at least one visible placement appears in the initial fold with healthy load speed."
+    }
+
+    return score.coerceIn(0, 100) to recommendations
+  }
+
+  private fun unwrapEvaluateJavascriptJson(raw: String): String {
+    val trimmed = raw.trim()
+    if (!(trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2)) {
+      return trimmed
+    }
+    val inner = trimmed.substring(1, trimmed.length - 1)
+    val sb = StringBuilder(inner.length)
+    var i = 0
+    while (i < inner.length) {
+      val c = inner[i]
+      if (c == '\\' && i + 1 < inner.length) {
+        when (val next = inner[i + 1]) {
+          '\\' -> {
+            sb.append('\\')
+            i += 2
+          }
+          '"' -> {
+            sb.append('"')
+            i += 2
+          }
+          'n' -> {
+            sb.append('\n')
+            i += 2
+          }
+          'r' -> {
+            sb.append('\r')
+            i += 2
+          }
+          't' -> {
+            sb.append('\t')
+            i += 2
+          }
+          '/' -> {
+            sb.append('/')
+            i += 2
+          }
+          else -> {
+            sb.append(next)
+            i += 2
+          }
+        }
+      } else {
+        sb.append(c)
+        i++
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun extractJsonInt(json: String, key: String): Int? {
+    val match = Regex(""""$key"\s*:\s*(-?\d+)""").find(json) ?: return null
+    return match.groupValues[1].toIntOrNull()
+  }
+
+  private fun extractJsonBoolean(json: String, key: String): Boolean? {
+    val match = Regex(""""$key"\s*:\s*(true|false)""").find(json) ?: return null
+    return match.groupValues[1].toBooleanStrictOrNull()
+  }
+
+  private fun extractJsonString(json: String, key: String): String {
+    val match = Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(json) ?: return ""
+    return match.groupValues[1]
+      .replace("\\\"", "\"")
+      .replace("\\\\", "\\")
+  }
+
+  private fun extractSlotsList(json: String): List<AuditedAdSlot> {
+    val arrayMatch =
+      Regex(""""slots"\s*:\s*\[(.*?)\]""", setOf(RegexOption.DOT_MATCHES_ALL)).find(json)
+        ?: return emptyList()
+    val arrayBody = arrayMatch.groupValues[1].trim()
+    if (arrayBody.isEmpty()) return emptyList()
+    val objectChunks = Regex("""\{[^{}]*\}""").findAll(arrayBody).map { it.value }.toList()
+    return objectChunks.mapIndexedNotNull { idx, obj ->
+      val width = extractJsonInt(obj, "width") ?: return@mapIndexedNotNull null
+      val height = extractJsonInt(obj, "height") ?: return@mapIndexedNotNull null
+      AuditedAdSlot(
+        index = extractJsonInt(obj, "index") ?: (idx + 1),
+        format = extractJsonString(obj, "format").ifBlank { "Display ${width}x$height" },
+        width = width,
+        height = height,
+        documentTopPx = extractJsonInt(obj, "documentTopPx") ?: 0,
+        aboveTheFold = extractJsonBoolean(obj, "aboveTheFold") ?: false,
+        inViewportPercent = extractJsonInt(obj, "inViewportPercent") ?: 0,
+        label = extractJsonString(obj, "label"),
+      )
     }
   }
 
