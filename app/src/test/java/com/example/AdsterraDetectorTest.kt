@@ -1043,4 +1043,34 @@ class AdsterraDetectorTest {
     assertTrue(pickedProxies.any { it.id == 12L })
     assertTrue(pickedProxies.any { it.id == 13L })
   }
+
+  @Test
+  fun automationController_usesLiveMiniWebViewLoadWhenActiveAndQuickScanInBackground() {
+    // When live mini screens are active, every slot waits for its own WebView onPageFinished
+    assertNull(
+      AutomationController.resolveEffectiveLoadedAtSec(
+        liveWebViewActive = true,
+        browserLoadedElapsedSec = null,
+        scanLoadedElapsedSec = 2,
+      )
+    )
+    assertEquals(
+      6,
+      AutomationController.resolveEffectiveLoadedAtSec(
+        liveWebViewActive = true,
+        browserLoadedElapsedSec = 6,
+        scanLoadedElapsedSec = 2,
+      ),
+    )
+
+    // When user leaves the Automation tab, background HTTP scan timing is used
+    assertEquals(
+      2,
+      AutomationController.resolveEffectiveLoadedAtSec(
+        liveWebViewActive = false,
+        browserLoadedElapsedSec = null,
+        scanLoadedElapsedSec = 2,
+      ),
+    )
+  }
 }

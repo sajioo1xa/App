@@ -39,7 +39,7 @@ class AutomationController(
   private val _state = MutableStateFlow(AutomationState())
   val state: StateFlow<AutomationState> = _state.asStateFlow()
 
-  private val _scrollCommands = MutableSharedFlow<AutomationScrollCommand>(extraBufferCapacity = 32)
+  private val _scrollCommands = MutableSharedFlow<AutomationScrollCommand>(extraBufferCapacity = 128)
   val scrollCommands: SharedFlow<AutomationScrollCommand> = _scrollCommands.asSharedFlow()
 
   private val sessionIdGenerator = AtomicLong(1L)
@@ -340,11 +340,11 @@ class AutomationController(
 
         val scanLoadedValue = scanLoadedElapsedSec.get().takeIf { it >= 0 }
         val effectiveLoadedAtSec: Int? =
-          if (liveWatchedWebViewActive && _state.value.watchedSlotIndex == slotIndex) {
-            browserLoadedElapsedSec
-          } else {
-            scanLoadedValue
-          }
+          resolveEffectiveLoadedAtSec(
+            liveWebViewActive = liveWatchedWebViewActive,
+            browserLoadedElapsedSec = browserLoadedElapsedSec,
+            scanLoadedElapsedSec = scanLoadedValue,
+          )
         val targetArticleClickSec =
           if (slot.willClickSiteLink) {
             computeArticleClickElapsedSec(
@@ -368,7 +368,7 @@ class AutomationController(
         ) {
           didClickSiteLink = true
           val chosenAdLinkUrl = pickRandomClickableLink(discoveredInternalLinks)
-          if (_state.value.watchedSlotIndex == slotIndex) {
+          if (liveWatchedWebViewActive) {
             _scrollCommands.tryEmit(
               AutomationScrollCommand(
                 sessionId = currentSessionId,
@@ -394,7 +394,7 @@ class AutomationController(
               )
             }
           } else {
-            newAction = "Popunder JS ready (watch live to tap)"
+            newAction = "Popunder JS ready (open Auto tab to view)"
           }
         } else if (config.autoScroll && elapsed >= nextScrollTick) {
           nextScrollTick = elapsed + Random.nextInt(4, 9)
@@ -417,7 +417,7 @@ class AutomationController(
             }
           }
           currentScroll = newPercent
-          if (_state.value.watchedSlotIndex == slotIndex && deltaY != 0) {
+          if (liveWatchedWebViewActive && deltaY != 0) {
             _scrollCommands.tryEmit(
               AutomationScrollCommand(
                 sessionId = currentSessionId,
@@ -640,6 +640,14 @@ class AutomationController(
       cycleOffset: Int,
     ): Boolean {
       return Math.floorMod(sessionZeroIndex, 5L) == Math.floorMod(cycleOffset, 5).toLong()
+    }
+
+    fun resolveEffectiveLoadedAtSec(
+      liveWebViewActive: Boolean,
+      browserLoadedElapsedSec: Int?,
+      scanLoadedElapsedSec: Int?,
+    ): Int? {
+      return if (liveWebViewActive) browserLoadedElapsedSec else scanLoadedElapsedSec
     }
 
     fun computeArticleClickElapsedSec(

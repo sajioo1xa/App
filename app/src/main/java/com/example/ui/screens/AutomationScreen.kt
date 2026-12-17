@@ -26,6 +26,7 @@ import android.webkit.WebViewClient
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,15 +48,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -99,10 +102,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.detector.AdsterraDetector
 import com.example.data.detector.DeviceEnvironmentProfile
+import com.example.data.detector.PhonePresets
 import com.example.data.detector.ProxyManager
 import com.example.data.detector.WebNavigationGuard
 import com.example.data.model.AdStatus
@@ -115,8 +120,12 @@ import com.example.data.model.ProxyProtocol
 import com.example.ui.MainUiState
 import com.example.ui.components.AdStatusBadge
 import java.util.Collections
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -199,12 +208,26 @@ fun AutomationScreen(
     }
   }
 
-  val watchedSlot =
-    automationState.activeSlots.getOrNull(automationState.watchedSlotIndex)
-      ?: automationState.activeSlots.firstOrNull()
+  val proxyLoadMutex = remember { Mutex() }
 
-  DisposableEffect(automationState.isRunning, watchedSlot != null, showLiveBrowser) {
-    val active = automationState.isRunning && watchedSlot != null && showLiveBrowser
+  LaunchedEffect(automationState.isRunning) {
+    if (automationState.isRunning) {
+      proxyLoadMutex.withLock {
+        suspendCancellableCoroutine<Unit> { cont ->
+          runCatching {
+            CookieManager.getInstance().removeAllCookies {
+              if (cont.isActive) cont.resume(Unit)
+            }
+          }.onFailure {
+            if (cont.isActive) cont.resume(Unit)
+          }
+        }
+      }
+    }
+  }
+
+  DisposableEffect(automationState.isRunning, automationState.activeSlots.isNotEmpty(), showLiveBrowser) {
+    val active = automationState.isRunning && automationState.activeSlots.isNotEmpty() && showLiveBrowser
     onWatchedWebViewActiveChanged(active)
     onDispose {
       onWatchedWebViewActiveChanged(false)
@@ -221,9 +244,10 @@ fun AutomationScreen(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
   ) {
-    val liveBoxHeight = (maxHeight * 0.34f).coerceIn(220.dp, 310.dp)
+    val miniBoxHeight = (maxHeight * 0.24f).coerceIn(155.dp, 195.dp)
+    val expandedBoxHeight = (maxHeight * 0.36f).coerceIn(240.dp, 310.dp)
 
-    if (automationState.isRunning && watchedSlot != null) {
+    if (automationState.isRunning && automationState.activeSlots.isNotEmpty()) {
       Column(
         modifier =
           Modifier.fillMaxSize()
@@ -238,7 +262,7 @@ fun AutomationScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "Automation Running (${automationState.activeSlots.size} Phones)",
+              text = "Automation Running (${automationState.activeSlots.size} Browsers)",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
               maxLines = 1,
@@ -250,6 +274,23 @@ fun AutomationScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
+            )
+          }
+          OutlinedButton(
+            onClick = { showLiveBrowser = !showLiveBrowser },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            Icon(
+              imageVector =
+                if (showLiveBrowser) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+              contentDescription = "Toggle mini screens",
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = if (showLiveBrowser) "Hide" else "Screens",
+              style = MaterialTheme.typography.labelMedium,
             )
           }
           Button(
@@ -269,58 +310,53 @@ fun AutomationScreen(
           }
         }
 
-        // Pinned outside LazyColumn/verticalScroll so Android WebView never loses its render surface
-        key(watchedSlot.sessionId) {
-          LiveWatchedPhoneCard(
-            slot = watchedSlot,
-            targetUrl = automationState.config.targetUrl,
-            expectedZoneKey = automationState.config.expectedZoneKey,
-            showLiveBrowser = showLiveBrowser,
-            webViewHeight = liveBoxHeight,
-            scrollCommands = scrollCommands,
-            onToggleLiveBrowser = { showLiveBrowser = !showLiveBrowser },
-            onReportDomResult = onReportWatchedDomResult,
-            onReportPageLoaded = onReportWatchedPageLoaded,
-            onWebViewActiveChanged = onWatchedWebViewActiveChanged,
-            onReportPopunderResult = onReportWatchedPopunderResult,
-          )
-        }
-
-        LazyColumn(
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          contentPadding = PaddingValues(bottom = 72.dp),
-          modifier = Modifier.weight(1f).fillMaxWidth(),
+        // Keep all running mini-screens inside a non-lazy verticalScroll Column so
+        // scrolling never destroys or reloads any slot's live WebView.
+        Column(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier =
+            Modifier.weight(1f)
+              .fillMaxWidth()
+              .verticalScroll(rememberScrollState()),
         ) {
-          item {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "Active Random Phones (${automationState.activeSlots.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-              )
-              Text(
-                text = "Tap any phone to watch live",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Live Mini Screens (${automationState.activeSlots.size})",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = "Each browser loads & works automatically",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          automationState.activeSlots.forEach { slot ->
+            key(slot.slotIndex, slot.sessionId) {
+              AutomationSlotCard(
+                slot = slot,
+                targetUrl = automationState.config.targetUrl,
+                expectedZoneKey = automationState.config.expectedZoneKey,
+                showLiveBrowser = showLiveBrowser,
+                miniHeight = miniBoxHeight,
+                expandedHeight = expandedBoxHeight,
+                isExpanded = slot.slotIndex == automationState.watchedSlotIndex,
+                scrollCommands = scrollCommands,
+                proxyLoadMutex = proxyLoadMutex,
+                onWatchClick = { onWatchSlot(slot.slotIndex) },
+                onReportDomResult = onReportWatchedDomResult,
+                onReportPageLoaded = onReportWatchedPageLoaded,
+                onReportPopunderResult = onReportWatchedPopunderResult,
               )
             }
           }
 
-          items(
-            items = automationState.activeSlots,
-            key = { "${it.slotIndex}_${it.sessionId}" },
-          ) { slot ->
-            AutomationSlotCard(
-              slot = slot,
-              isWatched = slot.slotIndex == automationState.watchedSlotIndex,
-              isRunning = true,
-              onWatchClick = { onWatchSlot(slot.slotIndex) },
-            )
-          }
+          Spacer(modifier = Modifier.height(72.dp))
         }
       }
     } else {
@@ -682,19 +718,30 @@ private fun StatPill(label: String, value: String) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun LiveWatchedPhoneCard(
+private fun AutomationSlotCard(
   slot: AutomationPhoneSlot,
   targetUrl: String,
   expectedZoneKey: String,
   showLiveBrowser: Boolean,
-  webViewHeight: androidx.compose.ui.unit.Dp,
+  miniHeight: Dp,
+  expandedHeight: Dp,
+  isExpanded: Boolean,
   scrollCommands: SharedFlow<AutomationScrollCommand>,
-  onToggleLiveBrowser: () -> Unit,
+  proxyLoadMutex: Mutex,
+  onWatchClick: () -> Unit,
   onReportDomResult: (Long, AdStatus, Int, String) -> Unit,
   onReportPageLoaded: (Long) -> Unit,
-  onWebViewActiveChanged: (Boolean) -> Unit,
   onReportPopunderResult: (Long, String, String) -> Unit,
 ) {
+  val isDesktop = PhonePresets.isDesktopProfile(slot.phone)
+  val progress =
+    if (slot.totalDurationSec > 0) {
+      ((slot.totalDurationSec - slot.remainingSec).toFloat() / slot.totalDurationSec.toFloat())
+        .coerceIn(0f, 1f)
+    } else {
+      0f
+    }
+
   val mainHandler = remember { Handler(Looper.getMainLooper()) }
   val syncNetworkSet = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -719,6 +766,11 @@ private fun LiveWatchedPhoneCard(
   var reloadNonce by remember(slot.sessionId) { mutableIntStateOf(0) }
   var automationClickGraceUntilMs by remember(slot.sessionId) { mutableLongStateOf(0L) }
   var awaitingPopunderResult by remember(slot.sessionId) { mutableStateOf(false) }
+  val animatedScreenHeight by
+    animateDpAsState(
+      targetValue = if (isExpanded) expandedHeight else miniHeight,
+      label = "slot_webview_height",
+    )
 
   DisposableEffect(Unit) {
     onDispose {
@@ -728,7 +780,7 @@ private fun LiveWatchedPhoneCard(
     }
   }
 
-  fun startWebViewLoad(wv: WebView, forceDirect: Boolean) {
+  suspend fun startWebViewLoad(wv: WebView, forceDirect: Boolean) {
     if (isDestroyed || rendererCrashed) return
     syncNetworkSet.clear()
     proxyAuthAttempts = 0
@@ -778,27 +830,18 @@ private fun LiveWatchedPhoneCard(
     }
     mainHandler.postDelayed(timeoutRunnable, 25_000L)
 
-    ProxyManager.applyWebViewProxy(effectiveProxy) {
-      mainHandler.post {
-        if (isDestroyed || webViewRef !== wv) return@post
-        wv.clearCache(false)
-        wv.clearFormData()
-        wv.clearHistory()
-        val loadDispatched = AtomicBoolean(false)
-        val dispatchLoad = Runnable {
-          if (loadDispatched.compareAndSet(false, true) && !isDestroyed && webViewRef === wv) {
+    suspendCancellableCoroutine<Unit> { cont ->
+      ProxyManager.applyWebViewProxy(effectiveProxy) {
+        mainHandler.post {
+          if (!isDestroyed && webViewRef === wv) {
+            wv.clearCache(false)
+            wv.clearFormData()
+            wv.clearHistory()
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
             wv.loadUrl(targetUrl, headers)
           }
-        }
-        mainHandler.postDelayed(dispatchLoad, 350L)
-        runCatching {
-          CookieManager.getInstance().removeAllCookies {
-            mainHandler.post(dispatchLoad)
-          }
-        }.onFailure {
-          mainHandler.post(dispatchLoad)
+          if (cont.isActive) cont.resume(Unit)
         }
       }
     }
@@ -807,7 +850,17 @@ private fun LiveWatchedPhoneCard(
   LaunchedEffect(webViewRef, slot.sessionId, targetUrl, showLiveBrowser, bypassProxyForLiveView, reloadNonce) {
     val wv = webViewRef
     if (showLiveBrowser && wv != null && !rendererCrashed && !isDestroyed) {
-      startWebViewLoad(wv, forceDirect = bypassProxyForLiveView)
+      if (reloadNonce == 0 && !bypassProxyForLiveView) {
+        delay((slot.slotIndex * 220L).coerceAtMost(2_500L))
+      }
+      if (!isDestroyed && !rendererCrashed && webViewRef === wv) {
+        proxyLoadMutex.withLock {
+          if (!isDestroyed && !rendererCrashed && webViewRef === wv) {
+            startWebViewLoad(wv, forceDirect = bypassProxyForLiveView)
+            delay(180L)
+          }
+        }
+      }
     }
   }
 
@@ -835,7 +888,7 @@ private fun LiveWatchedPhoneCard(
                 else 120f
               val tapY =
                 if (wv.height > 0) (wv.height * target.ny).coerceIn(8f, (wv.height - 8).toFloat())
-                else 180f
+                else 120f
               automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
               awaitingPopunderResult = true
               onReportPopunderResult(slot.sessionId, "Tapped: ${target.description}", "")
@@ -892,645 +945,23 @@ private fun LiveWatchedPhoneCard(
   }
 
   Card(
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-    shape = RoundedCornerShape(18.dp),
-    modifier = Modifier.fillMaxWidth().testTag("automation_live_watch_card"),
-  ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Live Screen • Phone #${slot.slotIndex + 1}: ${slot.phone.label}",
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          val proxyText =
-            if (slot.proxy != null) {
-              val ip = slot.resolvedIp.ifBlank { slot.proxy.host }
-              "${slot.proxy.label} ($ip)"
-            } else {
-              "Direct IP"
-            }
-          val tzSuffix = if (slot.timezoneId.isNotBlank()) " • ${slot.timezoneId}" else ""
-          Text(
-            text = "$proxyText$tzSuffix • ${formatSec(slot.remainingSec)} left • ${slot.scrollAction}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        OutlinedButton(
-          onClick = onToggleLiveBrowser,
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-          shape = RoundedCornerShape(10.dp),
-        ) {
-          Icon(
-            imageVector =
-              if (showLiveBrowser) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-            contentDescription = "Toggle live browser preview",
-            modifier = Modifier.size(15.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text(if (showLiveBrowser) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
-        }
-      }
-
-      if (showLiveBrowser) {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (slot.proxy != null &&
-          slot.proxy.protocol == ProxyProtocol.SOCKS5.name &&
-          slot.proxy.username.isNotBlank() &&
-          !bypassProxyForLiveView
-        ) {
-          Surface(
-            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Warning,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-              Text(
-                text = "SOCKS5 auth proxies don't load in WebView. Use HTTP proxy or tap Load Direct.",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.weight(1f),
-              )
-              OutlinedButton(
-                onClick = { bypassProxyForLiveView = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-              ) {
-                Text("Load Direct", style = MaterialTheme.typography.labelSmall)
-              }
-            }
-          }
-          Spacer(modifier = Modifier.height(6.dp))
-        }
-
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-          shape = RoundedCornerShape(8.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Public,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = currentLoadedUrl,
-              style = MaterialTheme.typography.labelSmall,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(
-              onClick = { reloadNonce++ },
-              modifier = Modifier.size(28.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Refresh,
-                contentDescription = "Reload live screen",
-                modifier = Modifier.size(16.dp),
-              )
-            }
-          }
-        }
-
-        Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
-          if (isLoading) {
-            LinearProgressIndicator(
-              progress = { (pageProgress / 100f).coerceIn(0.08f, 1f) },
-              modifier = Modifier.fillMaxSize(),
-            )
-          }
-        }
-
-        Box(
-          modifier =
-            Modifier.fillMaxWidth()
-              .height(webViewHeight)
-              .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-              .background(MaterialTheme.colorScheme.surface),
-        ) {
-          if (rendererCrashed) {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(16.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Text("WebView renderer paused — tap below to resume", style = MaterialTheme.typography.bodySmall)
-              Spacer(modifier = Modifier.height(8.dp))
-              Button(
-                onClick = {
-                  rendererCrashed = false
-                  webViewGeneration++
-                },
-              ) {
-                Text("Resume View")
-              }
-            }
-          } else {
-            key(slot.sessionId, webViewGeneration) {
-              AndroidView(
-                factory = { ctx ->
-                  isDestroyed = false
-                  WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
-                    isNestedScrollingEnabled = false
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    layoutParams =
-                      ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                      )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-                    }
-                    settings.apply {
-                      javaScriptEnabled = true
-                      domStorageEnabled = true
-                      databaseEnabled = true
-                      allowContentAccess = true
-                      loadsImagesAutomatically = true
-                      mediaPlaybackRequiresUserGesture = false
-                      useWideViewPort = true
-                      loadWithOverviewMode = true
-                      builtInZoomControls = true
-                      displayZoomControls = false
-                      javaScriptCanOpenWindowsAutomatically = isSmartlinkTarget
-                      setSupportMultipleWindows(true)
-                      setGeolocationEnabled(false)
-                      mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    }
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                    webViewClient =
-                      object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                          view: WebView?,
-                          request: WebResourceRequest?,
-                        ): Boolean {
-                          if (request?.isForMainFrame != true) return false
-                          val navUrl = request.url?.toString().orEmpty()
-                          val now = System.currentTimeMillis()
-                          val hasUserClick = request.hasGesture()
-                          val inClickWindow = now <= automationClickGraceUntilMs
-                          val isHttpRedirect =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.isRedirect
-                            else false
-                          val hasRendered = reportedInitialLoad || pageProgress >= 45
-
-                          // If automated 10s Popunder test triggered a popunder/external navigation on a normal site,
-                          // record the opened popunder without replacing the visible website on screen.
-                          if (!isSmartlinkTarget &&
-                            awaitingPopunderResult &&
-                            inClickWindow &&
-                            navUrl.startsWith("http", ignoreCase = true) &&
-                            !WebNavigationGuard.isSameSite(navUrl, targetUrl)
-                          ) {
-                            awaitingPopunderResult = false
-                            val shortUrl =
-                              navUrl.removePrefix("https://").removePrefix("http://").take(34)
-                            onReportPopunderResult(
-                              slot.sessionId,
-                              "Popunder opened: $shortUrl",
-                              navUrl,
-                            )
-                            return true
-                          }
-
-                          val blocked =
-                            WebNavigationGuard.shouldBlockMainFrameNavigation(
-                              targetUrl = navUrl,
-                              siteUrl = activeNavigationSiteUrl,
-                              stayOnSite = false,
-                              hasUserGesture = hasUserClick,
-                              withinUserNavigationWindow = inClickWindow,
-                              expectedZoneKey = expectedZoneKey,
-                              allowAdRedirectsOnLoad = isSmartlinkTarget,
-                              isRedirect = isHttpRedirect,
-                              hasRenderedMainPage = hasRendered,
-                            )
-                          if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
-                            if (hasUserClick) {
-                              automationClickGraceUntilMs = now + 10_000L
-                            }
-                            activeNavigationSiteUrl = navUrl
-                            if ((hasUserClick || inClickWindow) && awaitingPopunderResult) {
-                              awaitingPopunderResult = false
-                              val shortUrl =
-                                navUrl.removePrefix("https://").removePrefix("http://").take(34)
-                              val isAdRedirect =
-                                AdsterraDetector.isAdsterraUrl(navUrl, expectedZoneKey) ||
-                                  WebNavigationGuard.isPopunderOrAdUrl(navUrl) ||
-                                  !WebNavigationGuard.isSameSite(navUrl, targetUrl)
-                              val label =
-                                if (isAdRedirect) "Popunder opened: $shortUrl"
-                                else "Other link opened: $shortUrl"
-                              onReportPopunderResult(slot.sessionId, label, navUrl)
-                            }
-                          }
-                          return blocked
-                        }
-
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                          super.onPageStarted(view, url, favicon)
-                          if (!url.isNullOrBlank()) {
-                            currentLoadedUrl = url
-                            if (url.startsWith("http", ignoreCase = true)) {
-                              activeNavigationSiteUrl = url
-                            }
-                          }
-                          isLoading = true
-                          pageError = null
-                          pendingEnvInitJs?.let { js ->
-                            runCatching { view?.evaluateJavascript(js, null) }
-                          }
-                        }
-
-                        override fun shouldInterceptRequest(
-                          view: WebView?,
-                          request: WebResourceRequest?,
-                        ): WebResourceResponse? {
-                          val reqUrl = request?.url?.toString().orEmpty()
-                          if (reqUrl.isNotBlank() &&
-                            AdsterraDetector.isAdsterraUrl(reqUrl, expectedZoneKey)
-                          ) {
-                            syncNetworkSet.add(reqUrl)
-                          }
-                          return super.shouldInterceptRequest(view, request)
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                          super.onPageFinished(view, url)
-                          isLoading = false
-                          pageProgress = 100
-                          if (!url.isNullOrBlank()) {
-                            currentLoadedUrl = url
-                          }
-                          CookieManager.getInstance().flush()
-                          val activeSessionId = slot.sessionId
-                          if (!reportedInitialLoad &&
-                            !url.isNullOrBlank() &&
-                            url.startsWith("http", ignoreCase = true)
-                          ) {
-                            reportedInitialLoad = true
-                            onReportPageLoaded(activeSessionId)
-                          }
-                          mainHandler.postDelayed(
-                            {
-                              if (isDestroyed || rendererCrashed) return@postDelayed
-                              val js = AdsterraDetector.buildDomInspectionJs(expectedZoneKey)
-                              runCatching {
-                                view?.evaluateJavascript(js) { raw ->
-                                  val parsed = AdsterraDetector.parseDomInspectionResult(raw)
-                                  val hasRendered =
-                                    (parsed?.visibleAdIframes ?: 0) > 0 ||
-                                      (parsed?.renderedNativeCount ?: 0) > 0
-                                  val hasScripts =
-                                    (parsed?.scriptUrls?.isNotEmpty() == true) ||
-                                      syncNetworkSet.isNotEmpty()
-                                  val status =
-                                    when {
-                                      hasRendered -> AdStatus.LIVE
-                                      hasScripts -> AdStatus.PARTIAL
-                                      else -> AdStatus.NOT_FOUND
-                                    }
-                                  val hits =
-                                    (parsed?.scriptUrls?.size ?: 0) +
-                                      (parsed?.atOptionKeys?.size ?: 0) +
-                                      syncNetworkSet.size
-                                  val msg =
-                                    when (status) {
-                                      AdStatus.LIVE ->
-                                        "WebView live: ${parsed?.visibleAdIframes ?: 0} frames, ${syncNetworkSet.size} requests"
-                                      AdStatus.PARTIAL ->
-                                        "Scripts active (${syncNetworkSet.size} hits)"
-                                      else -> "Website loaded (No Adsterra tags)"
-                                    }
-                                  onReportDomResult(activeSessionId, status, hits, msg)
-                                }
-                              }
-                            },
-                            2500L,
-                          )
-                        }
-
-                        override fun onReceivedError(
-                          view: WebView?,
-                          request: WebResourceRequest?,
-                          error: WebResourceError?,
-                        ) {
-                          super.onReceivedError(view, request, error)
-                          if (request?.isForMainFrame == true && error?.errorCode != -3) {
-                            isLoading = false
-                            pageError = error?.description?.toString() ?: "Failed to load website"
-                          }
-                        }
-
-                        override fun onReceivedSslError(
-                          view: WebView?,
-                          handler: SslErrorHandler?,
-                          error: SslError?,
-                        ) {
-                          handler?.cancel()
-                          val failingUrl = error?.url.orEmpty()
-                          if (failingUrl.isNotBlank() &&
-                            WebNavigationGuard.isSameSite(failingUrl, activeNavigationSiteUrl)
-                          ) {
-                            isLoading = false
-                            pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
-                          }
-                        }
-
-                        override fun onReceivedHttpAuthRequest(
-                          view: WebView?,
-                          handler: HttpAuthHandler?,
-                          host: String?,
-                          realm: String?,
-                        ) {
-                          val proxy = if (bypassProxyForLiveView) null else slot.proxy
-                          if (proxy != null && proxy.username.isNotBlank() && proxyAuthAttempts < 2) {
-                            proxyAuthAttempts++
-                            handler?.proceed(proxy.username, proxy.password)
-                          } else {
-                            handler?.cancel()
-                          }
-                        }
-
-                        override fun onRenderProcessGone(
-                          view: WebView?,
-                          detail: RenderProcessGoneDetail?,
-                        ): Boolean {
-                          mainHandler.removeCallbacksAndMessages(null)
-                          webViewRef = null
-                          (view?.parent as? ViewGroup)?.removeView(view)
-                          mainHandler.post { runCatching { view?.destroy() } }
-                          isLoading = false
-                          rendererCrashed = true
-                          return true
-                        }
-                      }
-
-                    webChromeClient =
-                      object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                          pageProgress = newProgress
-                          if (newProgress >= 100) {
-                            isLoading = false
-                          }
-                        }
-                        override fun onCreateWindow(
-                          view: WebView?,
-                          isDialog: Boolean,
-                          isUserGesture: Boolean,
-                          resultMsg: Message?,
-                        ): Boolean {
-                          val now = System.currentTimeMillis()
-                          val allowed =
-                            isSmartlinkTarget || isUserGesture || now <= automationClickGraceUntilMs
-                          if (!allowed || view == null || resultMsg == null) {
-                            return false
-                          }
-                          val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                          var popupHandled = false
-                          var tempWebViewRef: WebView? = null
-                          fun destroyPopupWebView() {
-                            mainHandler.post {
-                              runCatching {
-                                tempWebViewRef?.stopLoading()
-                                tempWebViewRef?.destroy()
-                              }
-                              tempWebViewRef = null
-                            }
-                          }
-                          val tempWebView =
-                            WebView(view.context).apply {
-                              settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                                userAgentString = view.settings.userAgentString
-                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                              }
-                              CookieManager.getInstance().setAcceptCookie(true)
-                              CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                              webViewClient =
-                                object : WebViewClient() {
-                                  private fun forwardAndCleanup(url: String?): Boolean {
-                                    if (popupHandled) return true
-                                    val candidate = url?.trim().orEmpty()
-                                    if (candidate.isEmpty() ||
-                                      candidate.equals("about:blank", ignoreCase = true) ||
-                                      candidate.startsWith("javascript:", ignoreCase = true)
-                                    ) {
-                                      return false
-                                    }
-                                    popupHandled = true
-                                    if (candidate.startsWith("http", ignoreCase = true)) {
-                                      mainHandler.post {
-                                        if (!isDestroyed && webViewRef === view) {
-                                          if (awaitingPopunderResult) {
-                                            awaitingPopunderResult = false
-                                            val shortUrl =
-                                              candidate
-                                                .removePrefix("https://")
-                                                .removePrefix("http://")
-                                                .take(34)
-                                            onReportPopunderResult(
-                                              slot.sessionId,
-                                              "Popunder opened: $shortUrl",
-                                              candidate,
-                                            )
-                                          }
-                                          // Load popup in main WebView for Smartlinks or real user taps;
-                                          // keep visible site intact during automated 10s Popunder probes.
-                                          if (isSmartlinkTarget || isUserGesture) {
-                                            automationClickGraceUntilMs = System.currentTimeMillis() + 10_000L
-                                            activeNavigationSiteUrl = candidate
-                                            view.loadUrl(candidate)
-                                          }
-                                        }
-                                      }
-                                    }
-                                    destroyPopupWebView()
-                                    return true
-                                  }
-
-                                  override fun shouldOverrideUrlLoading(
-                                    popupView: WebView?,
-                                    req: WebResourceRequest?,
-                                  ): Boolean = forwardAndCleanup(req?.url?.toString())
-
-                                  override fun onPageStarted(
-                                    popupView: WebView?,
-                                    url: String?,
-                                    favicon: Bitmap?,
-                                  ) {
-                                    forwardAndCleanup(url)
-                                  }
-                                }
-                            }
-                          tempWebViewRef = tempWebView
-                          mainHandler.postDelayed(
-                            {
-                              if (!popupHandled) {
-                                popupHandled = true
-                                destroyPopupWebView()
-                              }
-                            },
-                            5_000L,
-                          )
-                          transport.webView = tempWebView
-                          resultMsg.sendToTarget()
-                          return true
-                        }
-                      }
-                    webViewRef = this
-                  }
-                },
-                onRelease = { view ->
-                  if (webViewRef === view) webViewRef = null
-                  (view.parent as? ViewGroup)?.removeView(view)
-                  runCatching {
-                    view.stopLoading()
-                    view.webChromeClient = null
-                    view.destroy()
-                  }
-                },
-                modifier = Modifier.fillMaxSize().testTag("automation_live_webview"),
-              )
-            }
-
-            if (isLoading && pageError == null && pageProgress < 25) {
-              Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.align(Alignment.Center).padding(16.dp),
-              ) {
-                Text(
-                  text =
-                    buildString {
-                      append("Loading website (${pageProgress}%)")
-                      if (slot.proxy != null && !bypassProxyForLiveView) {
-                        append(" via ${slot.proxy.label}")
-                      }
-                      append("…")
-                    },
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-              }
-            }
-
-            if (pageError != null) {
-              Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                modifier = Modifier.fillMaxSize(),
-              ) {
-                Column(
-                  modifier = Modifier.fillMaxSize().padding(16.dp),
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                  verticalArrangement = Arrangement.Center,
-                ) {
-                  Icon(
-                    imageVector = Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(32.dp),
-                  )
-                  Spacer(modifier = Modifier.height(6.dp))
-                  Text(
-                    text = pageError ?: "Failed to load website",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                  )
-                  Spacer(modifier = Modifier.height(10.dp))
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                      onClick = { reloadNonce++ },
-                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                      Text("Retry", style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (slot.proxy != null && !bypassProxyForLiveView) {
-                      OutlinedButton(
-                        onClick = { bypassProxyForLiveView = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                      ) {
-                        Text("Load Without Proxy", style = MaterialTheme.typography.labelMedium)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun AutomationSlotCard(
-  slot: AutomationPhoneSlot,
-  isWatched: Boolean,
-  isRunning: Boolean,
-  onWatchClick: () -> Unit,
-) {
-  val progress =
-    if (slot.totalDurationSec > 0) {
-      ((slot.totalDurationSec - slot.remainingSec).toFloat() / slot.totalDurationSec.toFloat())
-        .coerceIn(0f, 1f)
-    } else {
-      0f
-    }
-
-  Card(
     colors =
       CardDefaults.cardColors(
         containerColor =
-          if (isWatched) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+          if (isExpanded) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
           else MaterialTheme.colorScheme.surface
       ),
     border =
       BorderStroke(
-        if (isWatched) 1.5.dp else 1.dp,
-        if (isWatched) MaterialTheme.colorScheme.primary
+        if (isExpanded) 1.5.dp else 1.dp,
+        if (isExpanded) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
       ),
     shape = RoundedCornerShape(16.dp),
     modifier =
       Modifier.fillMaxWidth()
         .testTag("automation_slot_${slot.slotIndex}")
-        .clickable(enabled = isRunning, onClick = onWatchClick),
+        .clickable(onClick = onWatchClick),
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1547,10 +978,10 @@ private fun AutomationSlotCard(
         ) {
           Surface(
             color =
-              if (isWatched) MaterialTheme.colorScheme.primary
+              if (isExpanded) MaterialTheme.colorScheme.primary
               else MaterialTheme.colorScheme.secondaryContainer,
             contentColor =
-              if (isWatched) MaterialTheme.colorScheme.onPrimary
+              if (isExpanded) MaterialTheme.colorScheme.onPrimary
               else MaterialTheme.colorScheme.onSecondaryContainer,
             shape = CircleShape,
             modifier = Modifier.size(32.dp),
@@ -1567,8 +998,8 @@ private fun AutomationSlotCard(
           Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(
-                imageVector = Icons.Filled.PhoneAndroid,
-                contentDescription = null,
+                imageVector = if (isDesktop) Icons.Filled.Computer else Icons.Filled.PhoneAndroid,
+                contentDescription = if (isDesktop) "Desktop browser" else "Mobile browser",
                 modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.secondary,
               )
@@ -1684,14 +1115,571 @@ private fun AutomationSlotCard(
             )
           }
         }
-        if (isWatched) {
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "Watching Live",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Bold,
-          )
+        Icon(
+          imageVector =
+            if (isExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+          contentDescription = if (isExpanded) "Expanded screen" else "Expand screen",
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.padding(start = 4.dp).size(18.dp),
+        )
+      }
+
+      if (showLiveBrowser) {
+        if (slot.proxy != null &&
+          slot.proxy.protocol == ProxyProtocol.SOCKS5.name &&
+          slot.proxy.username.isNotBlank() &&
+          !bypassProxyForLiveView
+        ) {
+          Surface(
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Text(
+                text = "SOCKS5 auth proxies don't load in WebView. Tap Load Direct.",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedButton(
+                onClick = { bypassProxyForLiveView = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              ) {
+                Text("Load Direct", style = MaterialTheme.typography.labelSmall)
+              }
+            }
+          }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Public,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(13.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = currentLoadedUrl,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(onClick = { reloadNonce++ }) {
+                Icon(
+                  imageVector = Icons.Filled.Refresh,
+                  contentDescription = "Reload mini screen",
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+
+          Box(modifier = Modifier.fillMaxWidth().height(2.5.dp)) {
+            if (isLoading) {
+              LinearProgressIndicator(
+                progress = { (pageProgress / 100f).coerceIn(0.08f, 1f) },
+                modifier = Modifier.fillMaxSize(),
+              )
+            }
+          }
+
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .height(animatedScreenHeight)
+                .clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
+                .border(
+                  1.dp,
+                  MaterialTheme.colorScheme.outlineVariant,
+                  RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp),
+                )
+                .background(MaterialTheme.colorScheme.surface),
+          ) {
+            if (rendererCrashed) {
+              Column(
+                modifier = Modifier.fillMaxSize().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+              ) {
+                Text(
+                  "Mini screen paused — tap to resume",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                  onClick = {
+                    rendererCrashed = false
+                    webViewGeneration++
+                  },
+                ) {
+                  Text("Resume View")
+                }
+              }
+            } else {
+              key(slot.sessionId, webViewGeneration) {
+                AndroidView(
+                  factory = { ctx ->
+                    isDestroyed = false
+                    WebView(ctx).apply {
+                      setBackgroundColor(android.graphics.Color.WHITE)
+                      isNestedScrollingEnabled = false
+                      isFocusable = true
+                      isFocusableInTouchMode = true
+                      layoutParams =
+                        ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                      }
+                      settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        allowContentAccess = true
+                        loadsImagesAutomatically = true
+                        mediaPlaybackRequiresUserGesture = false
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                        javaScriptCanOpenWindowsAutomatically = isSmartlinkTarget
+                        setSupportMultipleWindows(true)
+                        setGeolocationEnabled(false)
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                      }
+                      CookieManager.getInstance().setAcceptCookie(true)
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                      webViewClient =
+                        object : WebViewClient() {
+                          override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                          ): Boolean {
+                            if (request?.isForMainFrame != true) return false
+                            val navUrl = request.url?.toString().orEmpty()
+                            val now = System.currentTimeMillis()
+                            val hasUserClick = request.hasGesture()
+                            val inClickWindow = now <= automationClickGraceUntilMs
+                            val isHttpRedirect =
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) request.isRedirect
+                              else false
+                            val hasRendered = reportedInitialLoad || pageProgress >= 45
+
+                            if (!isSmartlinkTarget &&
+                              awaitingPopunderResult &&
+                              inClickWindow &&
+                              navUrl.startsWith("http", ignoreCase = true) &&
+                              !WebNavigationGuard.isSameSite(navUrl, targetUrl)
+                            ) {
+                              awaitingPopunderResult = false
+                              val shortUrl =
+                                navUrl.removePrefix("https://").removePrefix("http://").take(34)
+                              onReportPopunderResult(
+                                slot.sessionId,
+                                "Popunder opened: $shortUrl",
+                                navUrl,
+                              )
+                              return true
+                            }
+
+                            val blocked =
+                              WebNavigationGuard.shouldBlockMainFrameNavigation(
+                                targetUrl = navUrl,
+                                siteUrl = activeNavigationSiteUrl,
+                                stayOnSite = false,
+                                hasUserGesture = hasUserClick,
+                                withinUserNavigationWindow = inClickWindow,
+                                expectedZoneKey = expectedZoneKey,
+                                allowAdRedirectsOnLoad = isSmartlinkTarget,
+                                isRedirect = isHttpRedirect,
+                                hasRenderedMainPage = hasRendered,
+                              )
+                            if (!blocked && navUrl.startsWith("http", ignoreCase = true)) {
+                              if (hasUserClick) {
+                                automationClickGraceUntilMs = now + 10_000L
+                              }
+                              activeNavigationSiteUrl = navUrl
+                              if ((hasUserClick || inClickWindow) && awaitingPopunderResult) {
+                                awaitingPopunderResult = false
+                                val shortUrl =
+                                  navUrl.removePrefix("https://").removePrefix("http://").take(34)
+                                val isAdRedirect =
+                                  AdsterraDetector.isAdsterraUrl(navUrl, expectedZoneKey) ||
+                                    WebNavigationGuard.isPopunderOrAdUrl(navUrl) ||
+                                    !WebNavigationGuard.isSameSite(navUrl, targetUrl)
+                                val label =
+                                  if (isAdRedirect) "Popunder opened: $shortUrl"
+                                  else "Other link opened: $shortUrl"
+                                onReportPopunderResult(slot.sessionId, label, navUrl)
+                              }
+                            }
+                            return blocked
+                          }
+
+                          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            if (!url.isNullOrBlank()) {
+                              currentLoadedUrl = url
+                              if (url.startsWith("http", ignoreCase = true)) {
+                                activeNavigationSiteUrl = url
+                              }
+                            }
+                            isLoading = true
+                            pageError = null
+                            pendingEnvInitJs?.let { js ->
+                              runCatching { view?.evaluateJavascript(js, null) }
+                            }
+                          }
+
+                          override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                          ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (reqUrl.isNotBlank() &&
+                              AdsterraDetector.isAdsterraUrl(reqUrl, expectedZoneKey)
+                            ) {
+                              syncNetworkSet.add(reqUrl)
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                          }
+
+                          override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            isLoading = false
+                            pageProgress = 100
+                            if (!url.isNullOrBlank()) {
+                              currentLoadedUrl = url
+                            }
+                            CookieManager.getInstance().flush()
+                            val activeSessionId = slot.sessionId
+                            if (!reportedInitialLoad &&
+                              !url.isNullOrBlank() &&
+                              url.startsWith("http", ignoreCase = true)
+                            ) {
+                              reportedInitialLoad = true
+                              onReportPageLoaded(activeSessionId)
+                            }
+                            mainHandler.postDelayed(
+                              {
+                                if (isDestroyed || rendererCrashed) return@postDelayed
+                                val js = AdsterraDetector.buildDomInspectionJs(expectedZoneKey)
+                                runCatching {
+                                  view?.evaluateJavascript(js) { raw ->
+                                    val parsed = AdsterraDetector.parseDomInspectionResult(raw)
+                                    val hasRendered =
+                                      (parsed?.visibleAdIframes ?: 0) > 0 ||
+                                        (parsed?.renderedNativeCount ?: 0) > 0
+                                    val hasScripts =
+                                      (parsed?.scriptUrls?.isNotEmpty() == true) ||
+                                        syncNetworkSet.isNotEmpty()
+                                    val status =
+                                      when {
+                                        hasRendered -> AdStatus.LIVE
+                                        hasScripts -> AdStatus.PARTIAL
+                                        else -> AdStatus.NOT_FOUND
+                                      }
+                                    val hits =
+                                      (parsed?.scriptUrls?.size ?: 0) +
+                                        (parsed?.atOptionKeys?.size ?: 0) +
+                                        syncNetworkSet.size
+                                    val msg =
+                                      when (status) {
+                                        AdStatus.LIVE ->
+                                          "WebView live: ${parsed?.visibleAdIframes ?: 0} frames, ${syncNetworkSet.size} requests"
+                                        AdStatus.PARTIAL ->
+                                          "Scripts active (${syncNetworkSet.size} hits)"
+                                        else -> "Website loaded (No Adsterra tags)"
+                                      }
+                                    onReportDomResult(activeSessionId, status, hits, msg)
+                                  }
+                                }
+                              },
+                              2500L,
+                            )
+                          }
+
+                          override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?,
+                          ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true && error?.errorCode != -3) {
+                              isLoading = false
+                              pageError = error?.description?.toString() ?: "Failed to load website"
+                            }
+                          }
+
+                          override fun onReceivedSslError(
+                            view: WebView?,
+                            handler: SslErrorHandler?,
+                            error: SslError?,
+                          ) {
+                            handler?.cancel()
+                            val failingUrl = error?.url.orEmpty()
+                            if (failingUrl.isNotBlank() &&
+                              WebNavigationGuard.isSameSite(failingUrl, activeNavigationSiteUrl)
+                            ) {
+                              isLoading = false
+                              pageError = "SSL certificate error (${error?.primaryError ?: "blocked"})"
+                            }
+                          }
+
+                          override fun onReceivedHttpAuthRequest(
+                            view: WebView?,
+                            handler: HttpAuthHandler?,
+                            host: String?,
+                            realm: String?,
+                          ) {
+                            val proxy = if (bypassProxyForLiveView) null else slot.proxy
+                            if (proxy != null && proxy.username.isNotBlank() && proxyAuthAttempts < 2) {
+                              proxyAuthAttempts++
+                              handler?.proceed(proxy.username, proxy.password)
+                            } else {
+                              handler?.cancel()
+                            }
+                          }
+
+                          override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?,
+                          ): Boolean {
+                            mainHandler.removeCallbacksAndMessages(null)
+                            webViewRef = null
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            mainHandler.post { runCatching { view?.destroy() } }
+                            isLoading = false
+                            rendererCrashed = true
+                            return true
+                          }
+                        }
+
+                      webChromeClient =
+                        object : WebChromeClient() {
+                          override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            pageProgress = newProgress
+                            if (newProgress >= 100) {
+                              isLoading = false
+                            }
+                          }
+
+                          override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?,
+                          ): Boolean {
+                            val now = System.currentTimeMillis()
+                            val allowed =
+                              isSmartlinkTarget || isUserGesture || now <= automationClickGraceUntilMs
+                            if (!allowed || view == null || resultMsg == null) {
+                              return false
+                            }
+                            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                            var popupHandled = false
+                            var tempWebViewRef: WebView? = null
+                            fun destroyPopupWebView() {
+                              mainHandler.post {
+                                runCatching {
+                                  tempWebViewRef?.stopLoading()
+                                  tempWebViewRef?.destroy()
+                                }
+                                tempWebViewRef = null
+                              }
+                            }
+                            val tempWebView =
+                              WebView(view.context).apply {
+                                settings.apply {
+                                  javaScriptEnabled = true
+                                  domStorageEnabled = true
+                                  databaseEnabled = true
+                                  userAgentString = view.settings.userAgentString
+                                  mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                }
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                webViewClient =
+                                  object : WebViewClient() {
+                                    private fun forwardAndCleanup(url: String?): Boolean {
+                                      if (popupHandled) return true
+                                      val candidate = url?.trim().orEmpty()
+                                      if (candidate.isEmpty() ||
+                                        candidate.equals("about:blank", ignoreCase = true) ||
+                                        candidate.startsWith("javascript:", ignoreCase = true)
+                                      ) {
+                                        return false
+                                      }
+                                      popupHandled = true
+                                      if (candidate.startsWith("http", ignoreCase = true)) {
+                                        mainHandler.post {
+                                          if (!isDestroyed && webViewRef === view) {
+                                            if (awaitingPopunderResult) {
+                                              awaitingPopunderResult = false
+                                              val shortUrl =
+                                                candidate
+                                                  .removePrefix("https://")
+                                                  .removePrefix("http://")
+                                                  .take(34)
+                                              onReportPopunderResult(
+                                                slot.sessionId,
+                                                "Popunder opened: $shortUrl",
+                                                candidate,
+                                              )
+                                            }
+                                            if (isSmartlinkTarget || isUserGesture) {
+                                              automationClickGraceUntilMs =
+                                                System.currentTimeMillis() + 10_000L
+                                              activeNavigationSiteUrl = candidate
+                                              view.loadUrl(candidate)
+                                            }
+                                          }
+                                        }
+                                      }
+                                      destroyPopupWebView()
+                                      return true
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                      popupView: WebView?,
+                                      req: WebResourceRequest?,
+                                    ): Boolean = forwardAndCleanup(req?.url?.toString())
+
+                                    override fun onPageStarted(
+                                      popupView: WebView?,
+                                      url: String?,
+                                      favicon: Bitmap?,
+                                    ) {
+                                      forwardAndCleanup(url)
+                                    }
+                                  }
+                              }
+                            tempWebViewRef = tempWebView
+                            mainHandler.postDelayed(
+                              {
+                                if (!popupHandled) {
+                                  popupHandled = true
+                                  destroyPopupWebView()
+                                }
+                              },
+                              5_000L,
+                            )
+                            transport.webView = tempWebView
+                            resultMsg.sendToTarget()
+                            return true
+                          }
+                        }
+                      webViewRef = this
+                    }
+                  },
+                  onRelease = { view ->
+                    if (webViewRef === view) webViewRef = null
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    runCatching {
+                      view.stopLoading()
+                      view.webChromeClient = null
+                      view.destroy()
+                    }
+                  },
+                  modifier =
+                    Modifier.fillMaxSize()
+                      .testTag("automation_slot_webview_${slot.slotIndex}"),
+                )
+              }
+
+              if (isLoading && pageError == null && pageProgress < 25) {
+                Surface(
+                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                  shape = RoundedCornerShape(12.dp),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                ) {
+                  Text(
+                    text =
+                      buildString {
+                        append("Loading (${pageProgress}%)")
+                        if (slot.proxy != null && !bypassProxyForLiveView) {
+                          append(" via ${slot.proxy.label}")
+                        }
+                        append("…")
+                      },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  )
+                }
+              }
+
+              if (pageError != null) {
+                Surface(
+                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                  modifier = Modifier.fillMaxSize(),
+                ) {
+                  Column(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.ErrorOutline,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.size(26.dp),
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                      text = pageError ?: "Failed to load website",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.error,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                      Button(
+                        onClick = { reloadNonce++ },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                      ) {
+                        Text("Retry", style = MaterialTheme.typography.labelSmall)
+                      }
+                      if (slot.proxy != null && !bypassProxyForLiveView) {
+                        OutlinedButton(
+                          onClick = { bypassProxyForLiveView = true },
+                          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                          Text("Load Direct", style = MaterialTheme.typography.labelSmall)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
